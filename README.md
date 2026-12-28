@@ -6,7 +6,7 @@ Openbare, zelfstandige diagnosetools van Microscience. PHP 8.2 of nieuwer met cU
 php -S 127.0.0.1:8080
 ```
 
-- DNS vergelijkt A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google.
+- DNS toont A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google, elke resolver in een eigen tab.
 - SSL/TLS toont de handshake, certificaatvalidatie, namen, geldigheid en keten.
 - DMARC controleert het expliciete domeinrecord, beleid, syntaxis, dubbele records en externe autorisatie.
 - SMTP controleert MX, PTR, banner, verbindingstijd, EHLO en STARTTLS. Er worden geen berichten verstuurd.

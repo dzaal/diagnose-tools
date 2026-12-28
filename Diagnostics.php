@@ -88,16 +88,18 @@ final class Diagnostics
 
     public function dns(string $domain): array
     {
-        $rows = [];
+        $groups = [];
         foreach (['A'=>1,'AAAA'=>28,'CNAME'=>5,'NS'=>2,'SOA'=>6,'MX'=>15,'TXT'=>16,'CAA'=>257,'HTTPS'=>65,'DS'=>43,'DNSKEY'=>48] as $type => $code) {
             foreach (['cloudflare','google'] as $name) {
                 $answer = $this->query($domain, $type, $name);
                 $rr = $this->records($answer, $code);
-                $rows[] = [$type, ucfirst($name), self::status($answer['Status']), !empty($answer['AD']) ? 'Ja' : '—',
+                $groups[$name][] = [$type, self::status($answer['Status']), !empty($answer['AD']) ? 'Ja' : '—',
                     implode("\n", array_map(static fn(array $r): string => $r['name'] . ' · ' . $r['TTL'] . ' s · ' . $r['data'], $rr)) ?: '—'];
             }
         }
-        return ['title'=>'DNS-records', 'columns'=>['Type','Resolver','Antwoord','DNSSEC AD','Waarde en TTL'], 'rows'=>$rows];
+        // One table per resolver: the page shows them as tabs
+        return ['title'=>'DNS-records', 'columns'=>['Type','Antwoord','DNSSEC AD','Waarde en TTL'],
+            'groups'=>array_map(static fn(string $name): array => ['label'=>ucfirst($name), 'rows'=>$groups[$name]], array_keys($groups))];
     }
 
     private static function txt(string $value): string
