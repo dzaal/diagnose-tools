@@ -703,6 +703,50 @@ final class Diagnostics
         return ['title'=>'SMTP-rapport','columns'=>['Controle','Resultaat','Details'],'rows'=>$rows];
     }
 
+
+    public static function ipAddress(string $address): string
+    {
+        $address = trim($address);
+        if (str_starts_with($address,'[') && str_ends_with($address,']')) $address = substr($address,1,-1);
+        if (!filter_var($address,FILTER_VALIDATE_IP)) throw new InvalidArgumentException('Vul een geldig IPv4- of IPv6-adres in.');
+        return inet_ntop(inet_pton($address));
+    }
+
+    public function ipLookup(string $address): array
+    {
+        $ip = self::ipAddress($address);
+        $rows = [['IP-adres',$ip],['Protocol',str_contains($ip,':')?'IPv6':'IPv4']];
+        if (!self::publicIp($ip)) {
+            return ['title'=>'IP Lookup','columns'=>['Gegeven','Waarde'],'rows'=>array_merge($rows,[['Classificatie','Privé of gereserveerd IP-adres']]),
+                'note'=>'Voor dit adres bestaat geen publieke netwerklookup.'];
+        }
+        $source = 'https://ipinfo.io/'.rawurlencode($ip);
+        $ptr = $this->ptr($ip);
+        if ($ptr !== '') $rows[]=['Reverse DNS (PTR)',$ptr];
+        try {
+            [$code,$data] = $this->registrationJson($source.'/json',128_000);
+            if ($code === 200 && is_array($data) && isset($data['ip']) && self::ipAddress($data['ip'])===$ip) {
+                if (!empty($data['org']) && preg_match('/^(AS\d+)\s+(.+)$/D',$data['org'],$parts)) {
+                    $rows[]=['ASN',$parts[1]];
+                    $rows[]=['Netwerkorganisatie',$parts[2]];
+                } elseif (!empty($data['org']) && is_string($data['org'])) {
+                    $rows[]=['Netwerkorganisatie',$data['org']];
+                }
+                $labels=['hostname'=>'Hostnaam bij IPinfo','city'=>'Plaats','region'=>'Regio','country'=>'Landcode','postal'=>'Postcode',
+                    'loc'=>'Coördinaten','timezone'=>'Tijdzone'];
+                foreach ($labels as $key=>$label) if (is_string($data[$key] ?? null) && $data[$key]!=='') $rows[]=[$label,$data[$key]];
+                if (isset($data['anycast']) && is_bool($data['anycast'])) $rows[]=['Anycast',$data['anycast']?'Ja':'Nee'];
+                $rows[]=['Bron','IPinfo'];
+            } else {
+                $rows[]=['IPinfo',$code===429?'Tijdelijke zoeklimiet bereikt.':'Geen netwerkgegevens ontvangen.'];
+            }
+        } catch (RuntimeException|InvalidArgumentException $e) {
+            $rows[]=['IPinfo','De gegevensbron is tijdelijk niet bereikbaar.'];
+        }
+        return ['title'=>'IP Lookup','columns'=>['Gegeven','Waarde'],'rows'=>$rows,
+            'links'=>[['label'=>'Open bij IPinfo','href'=>$source]],'note'=>'Locatiegegevens zijn een schatting voor het IP-netwerk.'];
+    }
+
     public static function url(string $url): string
     {
         if (strlen($url) > 1400 || preg_match('/[\x00-\x20\x7f\\\\]/',$url)) throw new InvalidArgumentException('Vul een geldige HTTP- of HTTPS-URL in.');
