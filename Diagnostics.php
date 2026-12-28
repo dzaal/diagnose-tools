@@ -88,12 +88,119 @@ final class Diagnostics
         return match($status) {0 => 'NOERROR', 2 => 'SERVFAIL', 3 => 'NXDOMAIN', 5 => 'REFUSED', null => 'Geen antwoord', default => (string)$status};
     }
 
-    /** TXT records in reading order: SPF first, the others alphabetically (Cloudflare quotes the text, Google does not always) */
-    private static function sortTxt(array $records): array
+
+    private static function isSpf(string $text): bool
     {
-        $text = static fn(array $r): string => trim((string)$r['data'], "\" \t");
-        $spf = static fn(string $t): int => preg_match('/^v=spf1(\s|$)/i', $t) ? 0 : 1;
-        usort($records, static fn(array $a, array $b): int => [$spf($text($a)), strtolower($text($a))] <=> [$spf($text($b)), strtolower($text($b))]);
+        return (bool)preg_match('/\bv\s*=\s*spf1\b/i', $text);
+    }
+
+    private static function spfDomain(string $domain): bool
+    {
+        $expanded = preg_replace('/%(?:[%_-]|\{[slodipvh]\d*r?[.\-+,\/_=]*\})/i', 'x', $domain, -1, $macros);
+        if ($expanded === null || str_contains($expanded, '%')) return false;
+        if (str_ends_with($expanded, '.')) $expanded = substr($expanded, 0, -1);
+        $labels = explode('.', $expanded);
+        if (!$macros && count($labels) < 2) return false;
+        foreach ($labels as $label) {
+            if (!preg_match('/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/iD', $label)) return false;
+        }
+        return true;
+    }
+
+    public static function spfSyntax(string $value): array
+    {
+        $errors = [];
+        $warnings = [];
+        if (preg_match('/[\x00-\x1f\x7f]/', $value)) $errors[] = 'Gebruik spaties tussen SPF-termen.';
+        $parts = preg_split('/\s+/', trim($value), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        if (strtolower(array_shift($parts) ?? '') !== 'v=spf1' || !preg_match('/^v=spf1(?:\s|$)/iD', $value)) {
+            return ['errors'=>array_merge($errors, ['Begin het TXT-record met v=spf1.']), 'warnings'=>[]];
+        }
+        $modifiers = [];
+        $all = false;
+        $lookups = 0;
+        foreach ($parts as $part) {
+            if (preg_match('/^([a-z][a-z0-9_.-]*)=(.*)$/iD', $part, $m)) {
+                $name = strtolower($m[1]);
+                if ($name === 'v') $errors[] = 'v=spf1 mag maar één keer voorkomen.';
+                if (in_array($name, ['redirect','exp'], true)) {
+                    if (isset($modifiers[$name])) $errors[] = 'Dubbele modifier '.$name.'.';
+                    if (!self::spfDomain($m[2])) $errors[] = 'Ongeldige domeinwaarde bij '.$name.'.';
+                    $modifiers[$name] = true;
+                }
+                continue;
+            }
+
+            $term = ltrim($part, '+-~?');
+            if (strlen($part) - strlen($term) > 1 || !preg_match('/^([a-z][a-z0-9]*)(.*)$/iD', $term, $m)) {
+                $errors[] = 'Ongeldige term '.$part.'.';
+                continue;
+            }
+            $name = strtolower($m[1]);
+            $arg = $m[2];
+            if ($all) $warnings[] = 'Mechanisme '.$part.' staat na all en wordt daardoor niet bereikt.';
+            if (in_array($name, ['include','a','mx','ptr','exists'], true) && !$all) $lookups++;
+
+            if ($name === 'all') {
+                if ($arg !== '') $errors[] = 'Het all-mechanisme accepteert geen waarde.';
+                else $all = true;
+            } elseif (in_array($name, ['include','exists','ptr'], true)) {
+                if ($name === 'ptr') $warnings[] = 'Gebruik van ptr wordt afgeraden.';
+                if (($arg !== '' || $name !== 'ptr') && (!str_starts_with($arg, ':') || !self::spfDomain(substr($arg, 1)))) {
+                    $errors[] = 'Ongeldige domeinwaarde bij '.$part.'.';
+                }
+            } elseif (in_array($name, ['ip4','ip6'], true)) {
+                $ipv4 = $name === 'ip4';
+                $ip = explode('/', substr($arg, 1));
+                if (!str_starts_with($arg, ':') || !filter_var($ip[0], FILTER_VALIDATE_IP, $ipv4 ? FILTER_FLAG_IPV4 : FILTER_FLAG_IPV6)) {
+                    $errors[] = 'Ongeldig '.$name.'-adres bij '.$part.'.';
+                }
+                if (count($ip) > 2 || (isset($ip[1]) && (!ctype_digit($ip[1]) || (int)$ip[1] > ($ipv4 ? 32 : 128)))) {
+                    $errors[] = 'Ongeldige CIDR-lengte bij '.$part.'.';
+                }
+            } elseif (in_array($name, ['a','mx'], true)) {
+                if (preg_match('~(?:/(\d+))?//(\d+)$|/(\d+)$~D', $arg, $cidr, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL)) {
+                    $v4 = $cidr[1][0] ?? $cidr[3][0] ?? null;
+                    $v6 = $cidr[2][0] ?? null;
+                    if (($v4 !== null && (int)$v4 > 32) || ($v6 !== null && (int)$v6 > 128)) {
+                        $errors[] = 'Ongeldige CIDR-lengte bij '.$part.'.';
+                    }
+                    $arg = substr($arg, 0, $cidr[0][1]);
+                }
+                if ($arg !== '' && (!str_starts_with($arg, ':') || !self::spfDomain(substr($arg, 1)))) {
+                    $errors[] = 'Ongeldige domeinwaarde of prefix bij '.$part.'.';
+                }
+            } else {
+                $errors[] = 'Onbekend SPF-mechanisme '.$name.'.';
+            }
+        }
+        if ($all && isset($modifiers['redirect'])) $warnings[] = 'redirect wordt genegeerd omdat all aanwezig is.';
+        if (!$all && isset($modifiers['redirect'])) $lookups++;
+        if ($lookups > 10) $warnings[] = 'Het record bevat meer dan tien DNS-afhankelijke termen. De controle telt geneste opvragingen niet mee.';
+        return ['errors'=>array_values(array_unique($errors)), 'warnings'=>array_values(array_unique($warnings))];
+    }
+
+    private static function dnsRecords(array $rows, string $type): array
+    {
+        $records = [];
+        $spfRecords = [];
+        foreach ($rows as $row) {
+            $value = (string)$row['data'];
+            $host = strtolower((string)$row['name']);
+            $plain = $type === 'TXT' ? self::txt($value) : '';
+            $spf = self::isSpf($plain);
+            if ($spf && preg_match('/^v=spf1(?:\s|$)/i', $plain)) $spfRecords[$host][$plain] = true;
+            $records[] = ['name'=>$host, 'ttl'=>(int)$row['TTL'], 'value'=>$value, 'spf'=>$spf ? self::spfSyntax($plain) : null];
+        }
+        foreach ($records as &$record) {
+            if ($record['spf'] !== null && count($spfRecords[$record['name']] ?? []) > 1) {
+                $record['spf']['errors'][] = 'Meerdere v=spf1-records op deze naam. Publiceer één SPF-record.';
+            }
+        }
+        unset($record);
+        usort($records, static fn(array $a, array $b): int => ($a['ttl'] <=> $b['ttl'])
+            ?: (($b['spf'] !== null) <=> ($a['spf'] !== null))
+            ?: strnatcasecmp($a['value'], $b['value']));
         return $records;
     }
 
@@ -113,9 +220,8 @@ final class Diagnostics
             foreach (['cloudflare','google'] as $name) {
                 $answer = $this->query($domain, $type, $name);
                 $rr = $this->records($answer, $code);
-                if ($type === 'TXT') $rr = self::sortTxt($rr);
                 $groups[$name][] = [$type, self::status($answer['Status']), !empty($answer['AD']) ? 'Ja' : '—',
-                    implode("\n", array_map(static fn(array $r): string => $r['name'] . ' · ' . $r['TTL'] . ' s · ' . $r['data'], $rr)) ?: '—'];
+                    $rr ? self::dnsRecords($rr, $type) : '—'];
             }
         }
         // One table per resolver: the page shows them as tabs
@@ -200,20 +306,32 @@ final class Diagnostics
             'registrar'=>'Registrar','sponsoring registrar'=>'Registrar','registrar iana id'=>'IANA Registrar-ID',
             'domain status'=>'Status','status'=>'Status','creation date'=>'Geregistreerd','date created'=>'Geregistreerd',
             'created'=>'Geregistreerd','registered'=>'Geregistreerd','registry expiry date'=>'Verloopt','expiry date'=>'Verloopt',
-            'expiration date'=>'Verloopt','updated date'=>'Laatst gewijzigd','last modified'=>'Laatst gewijzigd',
+            'expiration date'=>'Verloopt','expires'=>'Verloopt','updated date'=>'Laatst gewijzigd','last modified'=>'Laatst gewijzigd',
             'name server'=>'Nameserver','nserver'=>'Nameserver','dnssec'=>'DNSSEC'
         ];
         $pending = '';
         foreach (preg_split('/\R/', $reply) as $line) {
             if (preg_match('/^([a-z][a-z ]{0,32}):\h*(.*)$/iD', $line, $m)) {
                 $key = strtolower(trim($m[1]));
-                $pending = ($key === 'domain nameservers') ? 'Nameserver' : '';
+                $pending = in_array($key, ['domain nameservers','nameservers'], true) ? 'Nameserver' : ($key === 'flags' ? 'Registryvlag' : '');
                 if (!isset($fields[$key])) continue;
                 $value = trim($m[2]);
+                if ($fields[$key] === 'Status' && strtoupper($value) === 'NOT AVAILABLE') $value = 'Geregistreerd · niet beschikbaar voor registratie';
                 if ($value !== '') $rows[] = [$fields[$key], substr($value, 0, 340)];
                 elseif ($key === 'registrar') $pending = 'Registrar';
             } elseif ($pending !== '' && preg_match('/^\h+(\S.*)$/D', $line, $m)) {
-                $rows[] = [$pending, substr(trim($m[1]), 0, 340)];
+                $value = trim($m[1]);
+                if ($pending === 'Registrar' && preg_match('/^(name|website|url):\h*(.*)$/iD', $value, $field)) {
+                    if ($field[2] !== '') $rows[] = [strtolower($field[1]) === 'name' ? 'Registrar' : 'Registrarwebsite', substr(trim($field[2]), 0, 340)];
+                    continue;
+                }
+                if ($pending === 'Nameserver') {
+                    $name = preg_split('/\s+/', $value)[0];
+                    try { $rows[] = ['Nameserver', self::host($name)]; } catch (InvalidArgumentException) {}
+                    continue;
+                }
+                if ($pending === 'Registrar' && str_contains($value, ':')) continue;
+                $rows[] = [$pending, substr($value, 0, 340)];
                 if ($pending === 'Registrar') $pending = '';
             } else {
                 $pending = '';
@@ -250,6 +368,17 @@ final class Diagnostics
         $registryHost = self::host($m[1]);
         $reply = $this->whoisRequest($registryHost, $domain);
         $rows = self::legacyWhoisRows($reply);
+        if ($rows && $tld === 'be') {
+            $labels = array_column($rows, 0);
+            if (!in_array('Verloopt', $labels, true)) $rows[] = ['Verloopt', 'Geen vervaldatum in het openbare registry-antwoord'];
+            if (!in_array('DNSSEC', $labels, true)) {
+                $ds = $this->query($domain, 'DS');
+                if (($ds['Status'] ?? null) === 0) {
+                    $records = $this->records($ds, 43);
+                    $rows[] = ['DNSSEC', $records ? 'DS-record aanwezig (publieke DNS)' : 'Geen DS-record gevonden (publieke DNS)'];
+                }
+            }
+        }
         if (!$rows) {
             $known = preg_match('/^\h*(?:no match|not found|no entries found|no such domain|is free)\b/im',$reply);
             $rows = [['Domeinnaam',$domain],['Resultaat',$known ? 'Geen registratieobject gevonden' : 'Geen leesbare registratiegegevens ontvangen. Controleer het geregistreerde domein.']];

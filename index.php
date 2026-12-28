@@ -78,6 +78,7 @@ header('Content-Type: text/html; charset=utf-8');
 .chain{list-style:none;margin:0;padding:18px 22px;display:grid;gap:18px}.chain li{display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:center;border-left:3px solid var(--blue);padding-left:14px}.chain li.root{border-color:var(--green)}.chain .role{font-size:.78rem;font-weight:700;color:var(--blue)}.chain .root .role{color:var(--green)}.chain p{margin:0;overflow-wrap:anywhere}.chain .sub{color:var(--muted);font-size:.86rem}.chain .acts{display:flex;gap:6px}.acts button{border:1px solid #aebed4;border-radius:7px;background:var(--sheet);color:var(--blue);padding:5px 11px;font:inherit;font-size:.84rem;font-weight:650;cursor:pointer}.chain-end{margin:0;padding:0 22px 18px;color:var(--muted);font-size:.86rem}
 .protocols{list-style:none;margin:0;padding:18px 22px;display:grid;grid-template-columns:1fr 1fr;gap:12px}.protocols li{border:1px solid var(--line);border-radius:10px;padding:11px 14px;display:flex;gap:11px}.protocols li.fail{border-color:#ecc3c6;background:#fdf4f4;color:inherit;font-weight:400}.protocols b{display:block}.protocols span:last-child{font-size:.88rem;color:var(--muted)}.unreached{margin:14px 0 0;color:var(--red)}
 .names{list-style:none;margin:0;padding:0;columns:13rem;column-gap:28px;white-space:normal}.names li{break-inside:avoid;padding:1px 0;font-weight:400}.table-wrap tr:last-child td{border-bottom:0}.pass{color:var(--green);font-weight:750}.fail{color:var(--red);font-weight:750}.warn{color:var(--orange);font-weight:750}.summary{display:flex;gap:14px 28px;flex-wrap:wrap;padding:16px 0 4px;margin:0}.summary div{min-width:100px}.summary dt{font-size:.82rem;color:var(--muted)}.summary dd{margin:0;font-size:1.4rem;font-weight:700}.water{margin:18px 0}.water h3{margin:0 0 10px}.timing-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:.82rem}.timing-legend span:before{content:"";display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px;background:currentColor}.timing-legend .dns-key{color:#8558b5}.timing-legend .conn-key{color:#2877af}.timing-legend .wait-key{color:#078371}.timing-legend .load-key{color:#9e6502}.water-row{display:grid;grid-template-columns:minmax(90px,210px) minmax(110px,1fr) 64px;gap:8px;align-items:center;padding:5px 0;font-size:.81rem}.water-row span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.water-row svg{width:100%;height:13px;display:block;background:var(--light);border-radius:3px}.water-row span:last-child{text-align:right;font-variant-numeric:tabular-nums}@media(max-width:620px){.expiry{grid-template-columns:1fr;padding:16px}.days{justify-self:start}.facts,.details,.protocols{grid-template-columns:1fr}.report-top,.report h3,.details,.chain,.protocols{padding-inline:16px}.checks{padding:0 16px 16px}.chain-end{padding-inline:16px}.chain li{grid-template-columns:1fr}.shell{width:calc(100% - 26px)}main{padding-top:36px}.tabs{padding:0 8px}.tabs button{padding:12px 9px 9px;font-size:.86rem}form{padding:16px}.form-line{grid-template-columns:1fr}.submit{justify-self:start}}
+.dns-records{display:grid;gap:8px;white-space:normal}.dns-record{display:grid;grid-template-columns:12ch minmax(0,1fr);gap:10px;align-items:start}.dns-record+.dns-record{padding-top:8px;border-top:1px solid var(--line)}.dns-ttl{display:block;width:12ch;white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--muted)}.dns-data{min-width:0}.dns-owner,.dns-value{display:block;overflow-wrap:anywhere;white-space:pre-wrap}.dns-owner{color:var(--muted);font-size:.77rem}.dns-value{font-family:ui-monospace,Consolas,monospace}.dns-spf{margin-top:5px;font-size:.81rem}.dns-spf ul{margin:3px 0 0;padding-left:17px}
 </style>
 </head>
 <body>
@@ -164,6 +165,28 @@ function waterfall(rows,timings){
  }
  return box;
 }
+
+function dnsRecordList(records){
+ const list=element('div',undefined,'dns-records');
+ for(const record of records){
+  const row=element('div',undefined,'dns-record'),data=element('div',undefined,'dns-data');
+  const ttl=element('span',record.ttl+' s','dns-ttl');ttl.setAttribute('aria-label','TTL '+record.ttl+' seconden');
+  data.append(element('span',record.name,'dns-owner'),element('span',record.value,'dns-value'));
+  if(record.spf){
+   const {errors,warnings}=record.spf,notice=element('div',undefined,'dns-spf');
+   notice.append(element('strong',errors.length?'SPF: syntaxisfout':warnings.length?'SPF: controlepunten':'SPF: syntaxis geldig',errors.length?'fail':warnings.length?'warn':'pass'));
+   if(errors.length||warnings.length){
+    const details=element('ul');
+    errors.forEach(message=>details.append(element('li',message,'fail')));
+    warnings.forEach(message=>details.append(element('li',message,'warn')));
+    notice.append(details);
+   }
+   data.append(notice);
+  }
+  row.append(ttl,data);list.append(row);
+ }
+ return list;
+}
 function resultTable(columns,rows){
  const table=element('table'),wrap=element('div',undefined,'table-wrap');
  wrap.tabIndex=0;wrap.setAttribute('aria-label','Meetresultaten');
@@ -171,7 +194,9 @@ function resultTable(columns,rows){
  columns.forEach(column=>{const th=element('th',column);th.scope='col';head.append(th);});
  const body=table.createTBody();
  rows.forEach(row=>{const tr=body.insertRow();row.forEach((value,i)=>{
-   const td=tr.insertCell();td.textContent=value;
+   const td=tr.insertCell();
+   if(Array.isArray(value)){td.append(dnsRecordList(value));return;}
+   td.textContent=value;
    const cls=['Pass','OK'].includes(value)?'pass':value==='Fail'?'fail':value==='Waarschuwing'?'warn':'';
    if(i<3&&cls)td.className=cls;
  });});

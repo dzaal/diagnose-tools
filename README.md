@@ -6,7 +6,7 @@ Openbare, zelfstandige diagnosetools van Microscience. PHP 8.2 of nieuwer met cU
 php -S 127.0.0.1:8080
 ```
 
-- DNS toont A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google, elke resolver in een eigen tab. Bij TXT staat SPF bovenaan, de rest op alfabet.
+- DNS toont A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google, elke resolver in een eigen tab. Records staan per type op oplopende TTL. De SPF-controle signaleert syntaxisfouten en dubbele records. Geneste DNS-opvragingen worden niet doorgerekend.
 - WHOIS toont publieke registratiegegevens via IANA RDAP en gebruikt indien nodig de WHOIS-server van de registry. Persoonlijke contactvelden worden niet getoond.
 - SSL/TLS toont of het certificaat wordt vertrouwd, de resterende dagen, namen, sleutel, keten (met PEM), CAA en welke TLS-versies aanstaan. IPv4 en IPv6 met hetzelfde certificaat staan in één rapport. Intrekking wordt niet gecontroleerd.
 - DMARC controleert het expliciete domeinrecord, beleid, syntaxis, dubbele records en externe autorisatie.
