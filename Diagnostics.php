@@ -743,8 +743,90 @@ final class Diagnostics
         } catch (RuntimeException|InvalidArgumentException $e) {
             $rows[]=['IPinfo','De gegevensbron is tijdelijk niet bereikbaar.'];
         }
+        $ipapi = $this->ipApiRows($ip);
+        $links = [['label'=>'Open bij IPinfo','href'=>$source]];
+        if ($ipapi) {
+            $rows = array_merge($rows,$ipapi);
+            $links[] = ['label'=>'Open ipapi.is','href'=>'https://ipapi.is/'];
+        }
         return ['title'=>'IP Lookup','columns'=>['Gegeven','Waarde'],'rows'=>$rows,
-            'links'=>[['label'=>'Open bij IPinfo','href'=>$source]],'note'=>'Locatiegegevens zijn een schatting voor het IP-netwerk.'];
+            'links'=>$links,'note'=>'Locatiegegevens zijn een schatting voor het IP-netwerk.'];
+    }
+
+    private function ipApiRows(string $ip): array
+    {
+        $docroot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+        $dir = getenv('MICROSCIENCE_IPAPI_DIR') ?: ($docroot ? dirname($docroot).'/.diagnose-ipapi' : '');
+        if ($dir === '') return [];
+        $config = json_decode((string)@file_get_contents($dir.'/config.json',false,null,0,4096),true);
+        $key = $config['key'] ?? '';
+        if (!is_string($key) || !preg_match('/^[A-Za-z0-9_.-]{1,256}$/D',$key)) return [];
+
+        $unavailable = [['ipapi.is','De gegevensbron is tijdelijk niet bereikbaar.']];
+        $lock = @fopen($dir.'/usage.lock','c');
+        if (!$lock) return $unavailable;
+        @chmod($dir.'/usage.lock',0600);
+        try {
+            if (!flock($lock,LOCK_EX|LOCK_NB)) return $unavailable;
+            $statePath = $dir.'/usage.json';
+            $date = gmdate('Y-m-d');
+            $state = json_decode((string)@file_get_contents($statePath,false,null,0,524_288),true);
+            if (($state['date'] ?? '') !== $date) $state = ['date'=>$date,'used'=>0,'rows'=>[]];
+            if (isset($state['rows'][$ip])) return $state['rows'][$ip];
+            $limit = max(1,min(100,(int)($config['daily_limit'] ?? 10)));
+            if ($state['used'] >= $limit || ($state['retry_at'] ?? 0) > time()) {
+                return [['ipapi.is','Tijdelijke zoeklimiet bereikt.']];
+            }
+
+            // Count every upstream attempt before sending it, including timeouts and rejected requests.
+            $state['used']++;
+            if (!self::writeIpApiState($statePath,$state)) return $unavailable;
+            $result = $this->fetch('https://api.ipapi.is/?q='.rawurlencode($ip),128_000,
+                ['Accept: application/json','X-API-Key: '.$key]);
+            if (in_array($result['status'],[401,403,429],true)) {
+                $state['retry_at'] = time()+3600;
+                self::writeIpApiState($statePath,$state);
+                return $result['status']===429 ? [['ipapi.is','Tijdelijke zoeklimiet bereikt.']] : $unavailable;
+            }
+            $data = json_decode($result['body'],true);
+            if ($result['status']!==200 || $result['error']!=='' || !is_string($data['ip'] ?? null) || isset($data['docs'])
+                || self::ipAddress($data['ip'])!==$ip) return $unavailable;
+
+            $rows = [['Bron','ipapi.is']];
+            $fields = ['IP-hostnaam bij ipapi.is'=>$data['hostname'] ?? null,'IP-register (RIR)'=>$data['rir'] ?? null,
+                'IP-netwerkprefix'=>$data['company']['network'] ?? $data['asn']['route'] ?? null,
+                'IP-netwerkhouder'=>$data['company']['name'] ?? null,'Land bij ipapi.is'=>$data['location']['country'] ?? null];
+            foreach ($fields as $label=>$value) {
+                if (is_string($value) && trim($value)!=='') {
+                    $rows[] = [$label,preg_replace('/^(.{240}).*$/us','$1',str_replace($key,'[redacted]',preg_replace('/[\x00-\x1f\x7f]/',' ',$value)))];
+                }
+            }
+            $flags = ['is_datacenter'=>'Datacenter','is_mobile'=>'Mobiel netwerk','is_satellite'=>'Satellietnetwerk',
+                'is_vpn'=>'VPN','is_proxy'=>'Proxy','is_tor'=>'Tor','is_abuser'=>'Misbruiksignaal bij ipapi.is'];
+            foreach ($flags as $field=>$label) {
+                if (is_bool($data[$field] ?? null)) $rows[] = [$label,$data[$field]?'Ja':'Nee'];
+            }
+            if (is_int($data['asn']['asn'] ?? null) && $data['asn']['asn']>0) $rows[] = ['ASN (ipapi.is)','AS'.$data['asn']['asn']];
+            $state['rows'][$ip] = $rows;
+            self::writeIpApiState($statePath,$state);
+            return $rows;
+        } catch (RuntimeException|InvalidArgumentException $e) {
+            return $unavailable;
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    private static function writeIpApiState(string $path,array $state): bool
+    {
+        $temp = @tempnam(dirname($path),'usage-');
+        if ($temp===false) return false;
+        try {
+            $json = json_encode($state,JSON_INVALID_UTF8_SUBSTITUTE);
+            return is_string($json) && @file_put_contents($temp,$json)===strlen($json) && @rename($temp,$path);
+        } finally {
+            if (is_file($temp)) @unlink($temp);
+        }
     }
 
     public static function url(string $url): string
@@ -778,7 +860,7 @@ final class Diagnostics
         return self::url($origin.implode('/',$clean).($query !== null?'?'.$query:''));
     }
 
-    private function fetch(string $url,int $limit): array
+    private function fetch(string $url,int $limit,array $requestHeaders=[]): array
     {
         $u = parse_url(self::url($url));
         $before = microtime(true);
@@ -793,7 +875,7 @@ final class Diagnostics
         curl_setopt_array($c,[CURLOPT_RESOLVE=>[$u['host'].":$port:$pinned"],CURLOPT_PROXY=>'',CURLOPT_FOLLOWLOCATION=>false,
             CURLOPT_PROTOCOLS=>CURLPROTO_HTTP|CURLPROTO_HTTPS,CURLOPT_CONNECTTIMEOUT_MS=>1500,
             CURLOPT_TIMEOUT_MS=>min(4200,(int)($this->timeLeft()*1000)),CURLOPT_ENCODING=>'',
-            CURLOPT_USERAGENT=>'Microscience-Diagnose/1.0',
+            CURLOPT_USERAGENT=>'Microscience-Diagnose/1.0',CURLOPT_HTTPHEADER=>$requestHeaders,
             CURLOPT_HEADERFUNCTION=>static function($c,string $line) use(&$headers):int {
                 if (str_contains($line,':')) { [$name,$value]=explode(':',$line,2); $headers[strtolower($name)]=substr(trim($value),0,1400); }
                 return strlen($line);
