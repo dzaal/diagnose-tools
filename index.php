@@ -39,12 +39,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
         }
         $input=json_decode(file_get_contents('php://input',false,null,0,4096),true);
         if (!is_array($input) || !is_string($input['target']??null) || !is_string($input['tool']??null)) throw new InvalidArgumentException('Vul een domeinnaam of URL in.');
-        if (!in_array($input['tool'],['dns','tls','dmarc','smtp','page'],true)) throw new InvalidArgumentException('Kies een diagnosetool.');
+        if (!in_array($input['tool'],['dns','tls','dmarc','smtp','page','whois'],true)) throw new InvalidArgumentException('Kies een diagnosetool.');
         $target=$input['tool']==='page'?Diagnostics::url(trim($input['target'])):Diagnostics::host($input['target']);
         if(!allowedRequest()){ http_response_code(429); throw new RuntimeException('De tijdelijke limiet is bereikt. Probeer het over een minuut opnieuw.'); }
         $d=new Diagnostics();
         $result=match($input['tool']){
-            'dns'=>$d->dns($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target)
+            'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target)
         };
         echo json_encode(['ok'=>true,'target'=>$target]+$result,JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
     } catch (InvalidArgumentException|RuntimeException $e) {
@@ -84,10 +84,11 @@ header('Content-Type: text/html; charset=utf-8');
 <header><div class="shell top"><div class="brand"><i class="mark" aria-hidden="true"></i>Microscience</div><a class="source" href="https://github.com/dzaal/diagnose-tools">Broncode op GitHub</a></div></header>
 <main class="shell">
 <h1>Diagnosetools</h1>
-<p class="lead">Onderzoek DNS, certificaten, e-mail of de laadtijd van een webpagina.</p>
+<p class="lead">Onderzoek DNS, domeinregistratie, certificaten, e-mail of de laadtijd van een webpagina.</p>
 <div class="surface">
 <nav class="tabs" aria-label="Diagnosetools">
 <button type="button" data-type="dns" aria-pressed="true">DNS</button>
+<button type="button" data-type="whois" aria-pressed="false">WHOIS</button>
 <button type="button" data-type="tls" aria-pressed="false">SSL/TLS</button>
 <button type="button" data-type="dmarc" aria-pressed="false">DMARC</button>
 <button type="button" data-type="smtp" aria-pressed="false">SMTP</button>
@@ -105,6 +106,7 @@ header('Content-Type: text/html; charset=utf-8');
 <script nonce="<?= $nonce ?>">
 'use strict';
 const tools={
+ whois:['Zoek registratiegegevens','Vul het geregistreerde domein in voor registrar, status, registratiedatums, nameservers en DNSSEC.'],
  dns:['Start DNS-analyse','Bekijk publieke DNS-records, TTL en DNSSEC, per resolver: Cloudflare of Google.'],
  tls:['Start SSL-analyse','Bekijk de TLS-verbinding, geldigheid, hostnamen en certificaatketen.'],
  dmarc:['Controleer DMARC','Controleer de publicatie, syntaxis, het beleid en toestemming voor externe rapportage.'],

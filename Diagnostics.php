@@ -129,6 +129,134 @@ final class Diagnostics
         return implode('', array_map('stripcslashes', $m[1]));
     }
 
+
+    private function registrationJson(string $url, int $limit): array
+    {
+        for ($hop = 0; $hop < 4; $hop++) {
+            if (!str_starts_with($url, 'https://')) throw new RuntimeException('De registry bood geen veilige HTTPS-route.');
+            $result = $this->fetch($url, $limit);
+            if (in_array($result['status'], [301,302,303,307,308], true) && isset($result['headers']['location'])) {
+                $url = self::relative($result['headers']['location'], $url);
+                continue;
+            }
+            return [$result['status'], json_decode($result['body'], true), parse_url($url, PHP_URL_HOST)];
+        }
+        throw new RuntimeException('Te veel doorverwijzingen bij de registry.');
+    }
+
+    private function whoisRequest(string $host, string $query): string
+    {
+        $host = self::host($host);
+        $socket = $this->socket($host, $this->publicAddresses($host)[0], 43, false);
+        try {
+            fwrite($socket, $query."\r\n");
+            $response = '';
+            while (!feof($socket) && strlen($response) < 65536 && $this->timeLeft() > 0) {
+                $chunk = fread($socket, min(4096, 65536 - strlen($response)));
+                if ($chunk === false || $chunk === '') break;
+                $response .= $chunk;
+            }
+            if ($response === '') throw new RuntimeException('De WHOIS-server gaf geen antwoord.');
+            return $response;
+        } finally { fclose($socket); }
+    }
+
+    public static function rdapRows(array $data): array
+    {
+        $rows = [['Domeinnaam', strtolower((string)($data['ldhName'] ?? '—'))]];
+        if (isset($data['unicodeName']) && $data['unicodeName'] !== ($data['ldhName'] ?? '')) $rows[] = ['Unicode-naam', $data['unicodeName']];
+        if (!empty($data['handle'])) $rows[] = ['Registry-ID', $data['handle']];
+        foreach ($data['entities'] ?? [] as $entity) {
+            if (!in_array('registrar', (array)($entity['roles'] ?? []), true)) continue;
+            foreach ($entity['vcardArray'][1] ?? [] as $entry) {
+                if (in_array($entry[0] ?? '', ['fn','org'], true) && is_string($entry[3] ?? null) && $entry[3] !== '') {
+                    $rows[] = ['Registrar', $entry[3]];
+                    break;
+                }
+            }
+            foreach ($entity['publicIds'] ?? [] as $id) {
+                if (($id['type'] ?? '') === 'IANA Registrar ID') $rows[] = ['IANA Registrar-ID', $id['identifier']];
+            }
+            break;
+        }
+        foreach ($data['status'] ?? [] as $value) if (is_string($value)) $rows[] = ['Status', $value];
+        $events = ['registration'=>'Geregistreerd','expiration'=>'Verloopt','last changed'=>'Laatst gewijzigd','transfer'=>'Overgedragen'];
+        foreach ($data['events'] ?? [] as $event) {
+            $action = $event['eventAction'] ?? '';
+            if (isset($events[$action], $event['eventDate'])) $rows[] = [$events[$action], $event['eventDate']];
+        }
+        foreach ($data['nameservers'] ?? [] as $ns) {
+            if (!empty($ns['ldhName'])) $rows[] = ['Nameserver', $ns['ldhName']];
+        }
+        if (isset($data['secureDNS']['delegationSigned'])) $rows[] = ['DNSSEC', $data['secureDNS']['delegationSigned'] ? 'Delegatie ondertekend' : 'Delegatie niet ondertekend'];
+        return $rows;
+    }
+
+    public static function legacyWhoisRows(string $reply): array
+    {
+        $rows = [];
+        $fields = [
+            'domain name'=>'Domeinnaam','domain'=>'Domeinnaam','registry domain id'=>'Registry-ID',
+            'registrar'=>'Registrar','sponsoring registrar'=>'Registrar','registrar iana id'=>'IANA Registrar-ID',
+            'domain status'=>'Status','status'=>'Status','creation date'=>'Geregistreerd','date created'=>'Geregistreerd',
+            'created'=>'Geregistreerd','registered'=>'Geregistreerd','registry expiry date'=>'Verloopt','expiry date'=>'Verloopt',
+            'expiration date'=>'Verloopt','updated date'=>'Laatst gewijzigd','last modified'=>'Laatst gewijzigd',
+            'name server'=>'Nameserver','nserver'=>'Nameserver','dnssec'=>'DNSSEC'
+        ];
+        $pending = '';
+        foreach (preg_split('/\R/', $reply) as $line) {
+            if (preg_match('/^([a-z][a-z ]{0,32}):\h*(.*)$/iD', $line, $m)) {
+                $key = strtolower(trim($m[1]));
+                $pending = ($key === 'domain nameservers') ? 'Nameserver' : '';
+                if (!isset($fields[$key])) continue;
+                $value = trim($m[2]);
+                if ($value !== '') $rows[] = [$fields[$key], substr($value, 0, 340)];
+                elseif ($key === 'registrar') $pending = 'Registrar';
+            } elseif ($pending !== '' && preg_match('/^\h+(\S.*)$/D', $line, $m)) {
+                $rows[] = [$pending, substr(trim($m[1]), 0, 340)];
+                if ($pending === 'Registrar') $pending = '';
+            } else {
+                $pending = '';
+            }
+        }
+        if (!in_array('Domeinnaam', array_column($rows, 0), true)) return [];
+        return array_slice($rows, 0, 70);
+    }
+
+    public function whois(string $domain): array
+    {
+        $domain = self::host($domain);
+        $tld = substr(strrchr($domain,'.'),1);
+        $base = ['title'=>'WHOIS-registratiegegevens','columns'=>['Gegeven','Waarde']];
+        [$code,$registry] = $this->registrationJson('https://data.iana.org/rdap/dns.json',400_000);
+        if ($code !== 200 || !is_array($registry['services'] ?? null)) throw new RuntimeException('De IANA-index is tijdelijk niet bereikbaar.');
+        foreach ($registry['services'] as [$suffixes,$urls]) {
+            if (!in_array($tld, $suffixes, true)) continue;
+            foreach ($urls as $url) {
+                if (!str_starts_with($url, 'https://')) continue;
+                [$code,$data,$from] = $this->registrationJson(rtrim($url,'/').'/domain/'.$domain,400_000);
+                if ($code === 404) return $base + ['rows'=>[['Domeinnaam',$domain],['Resultaat','Geen registratieobject gevonden'],['Bron','RDAP · '.$from]]];
+                if ($code === 200 && is_array($data) && ($data['objectClassName'] ?? '') === 'domain') {
+                    return $base + ['rows'=>array_merge(self::rdapRows($data),[['Bron','RDAP · '.$from]])];
+                }
+                if ($code === 429) throw new RuntimeException('De registry heeft een tijdelijke zoeklimiet bereikt.');
+            }
+            break;
+        }
+        $directory = $this->whoisRequest('whois.iana.org', $tld);
+        if (!preg_match('/^\h*whois:\h*(\S+)[\h\r]*$/mi', $directory, $m)) {
+            return $base + ['rows'=>[['Domeinnaam',$domain],['Resultaat','IANA vermeldt geen bruikbare RDAP- of WHOIS-server voor .'.$tld]]];
+        }
+        $registryHost = self::host($m[1]);
+        $reply = $this->whoisRequest($registryHost, $domain);
+        $rows = self::legacyWhoisRows($reply);
+        if (!$rows) {
+            $known = preg_match('/^\h*(?:no match|not found|no entries found|no such domain|is free)\b/im',$reply);
+            $rows = [['Domeinnaam',$domain],['Resultaat',$known ? 'Geen registratieobject gevonden' : 'Geen leesbare registratiegegevens ontvangen. Controleer het geregistreerde domein.']];
+        }
+        return $base + ['rows'=>array_merge($rows,[['Bron','WHOIS · '.$registryHost]])];
+    }
+
     public static function dmarcTags(string $record): array
     {
         $tags = [];
