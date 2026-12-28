@@ -126,19 +126,19 @@ function select(name,focus){
 }
 for(const button of tabs)button.addEventListener('click',()=>select(button.dataset.type,true));
 const ns='http://www.w3.org/2000/svg';
-function waterfall(rows){
+function waterfall(rows,timings){
  const box=element('div',undefined,'water');box.append(element('h3','Timing per request'));
  const legend=element('div',undefined,'timing-legend');
  [['DNS','dns-key'],['Connect en TLS','conn-key'],['Wachten op antwoord','wait-key'],['Download','load-key']].forEach(([l,c])=>legend.append(element('span',l,c)));
  box.append(legend);
- const value=x=>parseFloat(x)||0, max=Math.max(1,...rows.map(r=>value(r[4])+value(r[8])));
- for(const row of rows){
+ const value=x=>parseFloat(x)||0, max=Math.max(1,...rows.map((r,i)=>(timings[i]||0)+value(r[4])+value(r[8])));
+ for(const [i,row] of rows.entries()){
   if(row[8]==='—')continue;
   const dns=value(row[4]),connect=Math.max(value(row[5]),value(row[6])),wait=Math.max(0,value(row[7])-connect),load=Math.max(0,value(row[8])-value(row[7]));
   const label=element('span',row[1]);label.title=row[1];
   const line=element('div',undefined,'water-row'),svg=document.createElementNS(ns,'svg');
   svg.setAttribute('viewBox','0 0 600 13');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');
-  let offset=0;
+  let offset=timings[i]||0;
   [dns,connect,wait,load].forEach((time,i)=>{
     const rect=document.createElementNS(ns,'rect');rect.setAttribute('x',offset*600/max);rect.setAttribute('width',time*600/max);
     rect.setAttribute('height',13);rect.setAttribute('fill',['#8558b5','#2877af','#078371','#9e6502'][i]);svg.append(rect);offset+=time;
@@ -153,7 +153,7 @@ function render(data){
  if(data.summary){
   const summary=element('dl',undefined,'summary');
   data.summary.forEach(([label,value])=>{const cell=element('div');cell.append(element('dt',label),element('dd',value));summary.append(cell);});
-  result.append(summary,waterfall(data.rows));
+  result.append(summary,waterfall(data.rows,data.timings||[]));
  }
  const table=element('table'),wrap=element('div',undefined,'table-wrap');
  wrap.tabIndex=0;wrap.setAttribute('aria-label','Meetresultaten');

@@ -189,7 +189,8 @@ final class Diagnostics
     public function tls(string $host): array
     {
         $rows = [];
-        foreach (array_slice($this->publicAddresses($host),0,3) as $ip) {
+        $addresses = $this->publicAddresses($host);
+        foreach (array_slice($addresses,0,3) as $ip) {
             try {
                 $s = $this->socket($host,$ip,443,true);
                 $trusted = @stream_socket_enable_crypto($s,true,STREAM_CRYPTO_METHOD_TLS_CLIENT) === true;
@@ -208,6 +209,9 @@ final class Diagnostics
                     $rows[] = ['Geldigheid','',gmdate('Y-m-d H:i T',$cert['validFrom_time_t']).' – '.gmdate('Y-m-d H:i T',$cert['validTo_time_t'])];
                     $rows[] = ['Resterend','',floor(($cert['validTo_time_t']-time())/86400).' dagen'];
                     $rows[] = ['Certificaatnamen','',$cert['extensions']['subjectAltName'] ?? '—'];
+                    $key = openssl_pkey_get_public($options['peer_certificate']);
+                    $keyInfo = $key ? openssl_pkey_get_details($key) : false;
+                    $rows[] = ['Sleutel en handtekening','',($keyInfo['bits'] ?? '—').' bits · '.($cert['signatureTypeSN'] ?? '—')];
                     $rows[] = ['SHA-256','',openssl_x509_fingerprint($options['peer_certificate'],'sha256')];
                     foreach ($options['peer_certificate_chain'] ?? [] as $k => $item) {
                         $chain = openssl_x509_parse($item);
@@ -216,6 +220,15 @@ final class Diagnostics
                 }
                 fclose($s);
             } catch (RuntimeException $e) { $rows[] = ['TLS op '.$ip,'Fail',$e->getMessage()]; }
+        }
+        foreach (['TLS 1.2'=>STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT,'TLS 1.3'=>STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT] as $name=>$method) {
+            $probe = null;
+            try {
+                $probe = $this->socket($host,$addresses[0],443,false);
+                $ok = @stream_socket_enable_crypto($probe,true,$method) === true;
+                $rows[] = [$name,$ok?'Pass':'—',$ok?'Handshake geslaagd op '.$addresses[0]:'Handshake niet gelukt op '.$addresses[0]];
+            } catch (RuntimeException $e) { $rows[] = [$name,'—',$e->getMessage()]; }
+            finally { if (is_resource($probe)) fclose($probe); }
         }
         return ['title'=>'SSL/TLS-rapport','columns'=>['Controle','Resultaat','Details'],'rows'=>$rows];
     }
@@ -270,12 +283,14 @@ final class Diagnostics
                 $connected = microtime(true)-$start;
                 [$code,$banner] = $this->smtpReply($s);
                 if ($code !== 220) throw new RuntimeException('Geen SMTP 220-begroeting ontvangen.');
+                $dnsStarted = microtime(true);
                 $ptr = $this->ptr($ip);
                 $forward = false;
                 if ($ptr) {
                     try { $forward = in_array($ip,$this->publicAddresses(self::host($ptr)),true); }
                     catch (Throwable) {}
                 }
+                $dnsElapsed = microtime(true)-$dnsStarted;
                 $bannerHost = strtolower(rtrim(explode(' ',$banner[0] ?? '',2)[0],'.'));
                 $rows[] = ['SMTP Reverse DNS Mismatch',$forward?'OK':'Waarschuwing',$ip.' → '.($ptr ?: 'Geen PTR')];
                 $valid = false;
@@ -292,7 +307,7 @@ final class Diagnostics
                     if ($encrypted) $this->smtpCommand($s,$ehloCommand);
                 }
                 $rows[] = ['SMTP TLS',$encrypted?'OK':'Waarschuwing',$encrypted?'STARTTLS met geldige certificaatketen en hostnaam.':($advertised?'STARTTLS aangeboden, TLS-validatie mislukt.':'STARTTLS ontbreekt.')];
-                $rows[] = ['SMTP Transaction Time','OK',number_format(microtime(true)-$start,3).' s · begroeting, EHLO en TLS'];
+                $rows[] = ['SMTP Transaction Time','OK',number_format(microtime(true)-$start-$dnsElapsed,3).' s · verbinding, begroeting, EHLO en TLS'];
                 if (!$advertised || $encrypted) $this->smtpCommand($s,'QUIT');
             } catch (RuntimeException $e) { $rows[] = [$host,'Fail',$e->getMessage()]; }
             finally { if (is_resource($s)) fclose($s); }
@@ -361,7 +376,7 @@ final class Diagnostics
         $info = curl_getinfo($c);
         $error = $received > $limit ? 'Downloadlimiet bereikt' : curl_error($c);
         return ['url'=>$url,'status'=>$info['http_code'],'type'=>$info['content_type'] ?? '', 'headers'=>$headers,'body'=>$body,
-            'bytes'=>(int)$info['size_download'],'dns'=>max(0,microtime(true)-$before-$info['total_time']),
+            'bytes'=>(int)$info['size_download'],'at'=>$before,'dns'=>max(0,microtime(true)-$before-$info['total_time']),
             'connect'=>$info['connect_time'],'tls'=>(float)curl_getinfo($c,CURLINFO_APPCONNECT_TIME),
             'ttfb'=>$info['starttransfer_time'],'total'=>$info['total_time'],'error'=>$error];
     }
@@ -421,15 +436,16 @@ final class Diagnostics
                 }
             } catch (RuntimeException|InvalidArgumentException $e) { $items[]=['url'=>$u,'kind'=>$kind,'status'=>0,'error'=>$e->getMessage()]; }
         }
-        $rows=[];$total=0;
+        $rows=[];$timings=[];$total=0;
         foreach($items as $r){
             $total+=$r['bytes']??0;
+            $timings[]=isset($r['at'])?round(($r['at']-$start)*1000):null;
             $metric=static fn($k)=>isset($r[$k])?round($r[$k]*1000).' ms':'—';
             $rows[]=[$r['kind'], $r['url'], $r['status']?:'—',isset($r['bytes'])?number_format($r['bytes']).' B':'—',
                 $metric('dns'),$metric('connect'),$metric('tls'),$metric('ttfb'),$metric('total'),$r['error']];
         }
         $t=number_format(microtime(true)-$start,2);
-        return ['title'=>'Paginatest','columns'=>['Type','URL','HTTP','Transfer','DNS','Connect','TLS','TTFB','Totaal','Details'],'rows'=>$rows,
+        return ['title'=>'Paginatest','columns'=>['Type','URL','HTTP','Transfer','DNS','Connect','TLS','TTFB','Totaal','Details'],'rows'=>$rows,'timings'=>$timings,
             'summary'=>[['Requests',count($items)],['Transfer',number_format($total).' B'],['Meetduur',$t.' s'],['Documentstatus',$page['status']?:'—']],
             'note'=>'Metingen vanaf deze server. De waterval bevat het document, doorverwijzingen en gevonden statische bronnen. De test voert geen JavaScript uit.'.($queue?' De limiet voor tijd of aantal requests is bereikt.':'')];
     }
