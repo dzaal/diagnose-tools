@@ -72,7 +72,9 @@ final class Diagnostics
     {
         $ips = [];
         foreach (['A' => 1, 'AAAA' => 28] as $type => $code) {
-            foreach ($this->records($this->query($host, $type), $code) as $rr) {
+            $answer = $this->query($host, $type);
+            if ($answer['Status'] === null) $answer = $this->query($host, $type, 'google'); // no answer is not the same as no address
+            foreach ($this->records($answer, $code) as $rr) {
                 if (!self::publicIp($rr['data'])) throw new RuntimeException('Dit adres verwijst naar een afgeschermd IP-adres.');
                 $ips[] = $rr['data'];
             }
@@ -195,11 +197,11 @@ final class Diagnostics
         return ['title'=>'DMARC-rapport','columns'=>['Controle','Resultaat','Details'],'rows'=>$rows];
     }
 
-    private function socket(string $host, string $ip, int $port, bool $verify)
+    private function socket(string $host, string $ip, int $port, bool $verify, ?bool $verifyName = null, string $ciphers = '')
     {
         if ($this->timeLeft() < .25) throw new RuntimeException('Tijdslimiet bereikt.');
-        $ctx = stream_context_create(['ssl'=>['peer_name'=>$host,'SNI_enabled'=>true,'verify_peer'=>$verify,'verify_peer_name'=>$verify,
-            'capture_peer_cert'=>true,'capture_peer_cert_chain'=>true,'disable_compression'=>true]]);
+        $ctx = stream_context_create(['ssl'=>['peer_name'=>$host,'SNI_enabled'=>true,'verify_peer'=>$verify,'verify_peer_name'=>$verifyName ?? $verify,
+            'capture_peer_cert'=>true,'capture_peer_cert_chain'=>true,'disable_compression'=>true] + ($ciphers !== '' ? ['ciphers'=>$ciphers] : [])]);
         $addr = str_contains($ip, ':') ? "[$ip]" : $ip;
         $socket = @stream_socket_client("tcp://$addr:$port",$errno,$error,min(3.0,$this->timeLeft()),STREAM_CLIENT_CONNECT,$ctx);
         if (!$socket) throw new RuntimeException('De verbinding kon niet worden geopend.');
@@ -207,51 +209,146 @@ final class Diagnostics
         return $socket;
     }
 
+    /** The first text of a certificate name part (some certificates have it more than once) */
+    private static function part(array $name, string $key): string
+    {
+        $value = $name[$key] ?? '';
+        return (string)(is_array($value) ? reset($value) : $value);
+    }
+
+    private static function nameMatches(string $host, array $names): bool
+    {
+        foreach ($names as $name) {
+            $name = strtolower($name);
+            if ($name === $host || (str_starts_with($name, '*.') && str_contains($host, '.') && substr($host, strpos($host, '.') + 1) === substr($name, 2))) return true;
+        }
+        return false;
+    }
+
+    /** Turns on TLS: true, or false when the other side or the validation refuses. No answer in time is no result: an exception */
+    private function crypto($socket, int $method): bool
+    {
+        $late = false; $start = microtime(true);
+        set_error_handler(static function(int $no, string $text) use (&$late): bool { $late = $late || str_contains($text, 'timed out'); return true; });
+        try { $on = stream_socket_enable_crypto($socket, true, $method) === true; } finally { restore_error_handler(); }
+        if (!$on && ($late || microtime(true) - $start > 1.9)) throw new RuntimeException('De TLS-handshake duurde te lang.');
+        return $on;
+    }
+
+    /** One TLS handshake with the certificates the server sends; null when it is refused */
+    private function handshake(string $host, string $ip, bool $verify, bool $verifyName): ?array
+    {
+        $s = $this->socket($host, $ip, 443, $verify, $verifyName);
+        try {
+            if (!$this->crypto($s, STREAM_CRYPTO_METHOD_TLS_CLIENT)) return null;
+            return ['ssl' => stream_context_get_options($s)['ssl'], 'crypto' => stream_get_meta_data($s)['crypto'] ?? []];
+        } finally { fclose($s); }
+    }
+
+    /** Everything the report shows about the certificate on one address */
+    private function certificate(string $host, string $ip): array
+    {
+        $got = $this->handshake($host, $ip, true, true);
+        $trusted = $got !== null;
+        $got ??= $this->handshake($host, $ip, false, false) ?? throw new RuntimeException('TLS-handshake mislukt.');
+        $chainOk = $trusted || $this->handshake($host, $ip, true, false) !== null;
+        $peer = $got['ssl']['peer_certificate'] ?? null;
+        $cert = $peer ? openssl_x509_parse($peer) : false;
+        if (!$cert) throw new RuntimeException('Het certificaat kon niet worden gelezen.');
+        $now = time(); $from = (int)$cert['validFrom_time_t']; $to = (int)$cert['validTo_time_t'];
+        $days = (int)floor(($to - $now) / 86400);
+        $names = self::certificateNames($cert['extensions']['subjectAltName'] ?? '');
+        $chain = []; $ordered = true; $previous = null;
+        foreach ($got['ssl']['peer_certificate_chain'] ?? [$peer] as $k => $item) {
+            $c = openssl_x509_parse($item);
+            if (!$c) continue;
+            if ($previous !== null && $previous !== $c['subject']) $ordered = false;
+            $previous = $c['issuer'];
+            openssl_x509_export($item, $pem);
+            $chain[] = ['role' => $k === 0 ? 'Servercertificaat' : ($c['subject'] === $c['issuer'] ? 'Rootcertificaat' : 'Tussencertificaat'),
+                'name' => self::part($c['subject'], 'CN') ?: ($k === 0 ? ($names[0] ?? '—') : (self::part($c['subject'], 'O') ?: '—')), 'org' => self::part($c['subject'], 'O'),
+                'issuer' => self::part($c['issuer'], 'CN') ?: self::part($c['issuer'], 'O'), 'from' => (int)$c['validFrom_time_t'], 'to' => (int)$c['validTo_time_t'], 'pem' => $pem];
+        }
+        $last = end($chain);
+        $key = openssl_pkey_get_public($peer);
+        $info = $key ? openssl_pkey_get_details($key) : false;
+        $bits = (int)($info['bits'] ?? 0);
+        $type = match($info['type'] ?? null) {OPENSSL_KEYTYPE_RSA => 'RSA', OPENSSL_KEYTYPE_EC => 'ECDSA', default => ''};
+        $signature = (string)($cert['signatureTypeSN'] ?? '');
+        $strong = !preg_match('/md5|sha1(?!\d)/i', $signature) && !($type === 'RSA' && $bits < 2048) && !($type === 'ECDSA' && $bits < 256);
+        $policy = (string)($cert['extensions']['certificatePolicies'] ?? '');
+        $kind = str_contains($policy, '2.23.140.1.1') ? 'Uitgebreide validatie (EV)' : (str_contains($policy, '2.23.140.1.2.2') ? 'Organisatievalidatie (OV)' : (str_contains($policy, '2.23.140.1.2.1') ? 'Domeinvalidatie (DV)' : 'Onbekend'));
+        if (count($names) > 1) $kind .= ', meerdere namen';
+        if (array_filter($names, static fn(string $n): bool => str_starts_with($n, '*.'))) $kind .= ', wildcard';
+        $scts = substr_count((string)($cert['extensions']['ct_precert_scts'] ?? ''), 'Signed Certificate Timestamp:');
+        $nameOk = $trusted || self::nameMatches($host, $names);
+        $expired = $to < $now;
+
+        $checks = [];
+        if ($chainOk) {
+            $checks[] = ['pass', 'Uitgegeven door een vertrouwde certificaatautoriteit'];
+            $checks[] = $ordered ? ['pass', 'Keten is compleet en staat in de juiste volgorde'] : ['warn', 'Keten is compleet, maar staat niet in de juiste volgorde'];
+        } elseif ($expired) $checks[] = ['warn', 'Vertrouwen niet te beoordelen, omdat het certificaat is verlopen'];
+        elseif ($cert['subject'] === $cert['issuer']) $checks[] = ['fail', 'Zelfondertekend certificaat: browsers vertrouwen dit niet'];
+        else $checks[] = ['fail', 'Geen vertrouwde keten: er ontbreekt een tussencertificaat of de uitgever is onbekend'];
+        $checks[] = $nameOk ? ['pass', 'Geldig voor '.$host] : ['fail', 'Niet geldig voor '.$host.': de naam staat niet in het certificaat'];
+        $checks[] = $expired ? ['fail', 'Het certificaat is verlopen'] : ($from > $now ? ['fail', 'Het certificaat is nog niet geldig'] : ($days < 14 ? ['warn', 'Verloopt binnen 14 dagen'] : ['pass', 'Binnen de geldigheidsperiode']));
+        $checks[] = $strong ? ['pass', 'Sterke sleutel en handtekening'] : ['fail', 'Zwakke sleutel of verouderde handtekening'];
+        if ($chainOk) $checks[] = $scts >= 2 ? ['pass', 'Vastgelegd in Certificate Transparency-logs'] : ['warn', 'Geen of te weinig bewijs van Certificate Transparency in het certificaat'];
+
+        return ['trusted' => $trusted, 'checks' => $checks, 'from' => $from, 'to' => $to, 'now' => $now, 'days' => $days,
+            'name' => $chain[0]['name'] ?? '—', 'issuer' => implode(', ', array_filter([self::part($cert['issuer'], 'O'), self::part($cert['issuer'], 'CN'), self::part($cert['issuer'], 'C')])) ?: '—',
+            'kind' => $kind, 'names' => $names, 'serial' => (string)($cert['serialNumberHex'] ?? '—'), 'sha256' => (string)openssl_x509_fingerprint($peer, 'sha256'),
+            'key' => trim($type.' '.($bits ? $bits.' bits' : '')).' · '.($signature ?: '—'), 'scts' => $scts,
+            'connection' => ($got['crypto']['protocol'] ?? '—').' · '.($got['crypto']['cipher_name'] ?? '—'),
+            'chain' => $chain, 'root' => $chainOk && $last && $last['role'] !== 'Rootcertificaat' ? $last['issuer'] : ''];
+    }
+
+    /** The CAA records that count for a name: its own, or those of the nearest parent that has any */
+    private function caa(string $host): array
+    {
+        for ($name = $host, $i = 0; $i < 5 && str_contains($name, '.'); $i++, $name = substr($name, strpos($name, '.') + 1)) {
+            $answer = $this->query($name, 'CAA');
+            if ($answer['Status'] === null) return ['name' => $name, 'records' => null];
+            $found = array_map(static function(array $r): string {
+                // Some resolvers answer in the generic form: \# length, then flags, tag length, tag and value in hex
+                if (!preg_match('/^\\\\#\s+\d+\s+([0-9a-f\s]+)$/i', (string)$r['data'], $m)) return (string)$r['data'];
+                $bin = (string)hex2bin(preg_replace('/\s+/', '', $m[1])); $n = ord($bin[1] ?? "\0");
+                return ord($bin[0] ?? "\0").' '.substr($bin, 2, $n).' "'.substr($bin, 2 + $n).'"';
+            }, $this->records($answer, 257));
+            if ($found) return ['name' => $name, 'records' => $found];
+        }
+        return ['name' => '', 'records' => []];
+    }
+
     public function tls(string $host): array
     {
-        $rows = [];
-        $addresses = $this->publicAddresses($host);
-        foreach (array_slice($addresses,0,3) as $ip) {
+        $start = microtime(true);
+        $certs = []; $failed = []; $reached = null;
+        foreach (array_slice($this->publicAddresses($host),0,3) as $ip) {
             try {
-                $s = $this->socket($host,$ip,443,true);
-                $trusted = @stream_socket_enable_crypto($s,true,STREAM_CRYPTO_METHOD_TLS_CLIENT) === true;
-                if (!$trusted) {
-                    fclose($s);
-                    $s = $this->socket($host,$ip,443,false);
-                    if (@stream_socket_enable_crypto($s,true,STREAM_CRYPTO_METHOD_TLS_CLIENT) !== true) { fclose($s); throw new RuntimeException('TLS-handshake mislukt.'); }
-                }
-                $options = stream_context_get_options($s)['ssl'];
-                $cert = openssl_x509_parse($options['peer_certificate'] ?? '');
-                $crypto = stream_get_meta_data($s)['crypto'] ?? [];
-                $rows[] = ['Vertrouwen en hostnaam',$trusted ? 'Pass':'Fail',$ip.' · '.($trusted?'Certificaatketen en hostnaam geldig':'Validatie van keten of hostnaam mislukt')];
-                $rows[] = ['Protocol en cipher','',($crypto['protocol'] ?? '—').' · '.($crypto['cipher_name'] ?? '—')];
-                if (is_array($cert)) {
-                    $rows[] = ['Onderwerp en uitgever','',($cert['subject']['CN'] ?? '—').' → '.($cert['issuer']['CN'] ?? '—')];
-                    $rows[] = ['Geldigheid','',gmdate('Y-m-d H:i T',$cert['validFrom_time_t']).' – '.gmdate('Y-m-d H:i T',$cert['validTo_time_t'])];
-                    $rows[] = ['Resterend','',floor(($cert['validTo_time_t']-time())/86400).' dagen'];
-                    $rows[] = ['Certificaatnamen','',self::certificateNames($cert['extensions']['subjectAltName'] ?? '') ?: '—'];
-                    $key = openssl_pkey_get_public($options['peer_certificate']);
-                    $keyInfo = $key ? openssl_pkey_get_details($key) : false;
-                    $rows[] = ['Sleutel en handtekening','',($keyInfo['bits'] ?? '—').' bits · '.($cert['signatureTypeSN'] ?? '—')];
-                    $rows[] = ['SHA-256','',openssl_x509_fingerprint($options['peer_certificate'],'sha256')];
-                    foreach ($options['peer_certificate_chain'] ?? [] as $k => $item) {
-                        $chain = openssl_x509_parse($item);
-                        $rows[] = ['Keten '.($k+1),'',($chain['subject']['CN'] ?? '—').' · '.($chain['issuer']['CN'] ?? '—')];
-                    }
-                }
-                fclose($s);
-            } catch (RuntimeException $e) { $rows[] = ['TLS op '.$ip,'Fail',$e->getMessage()]; }
+                $found = $this->certificate($host, $ip);
+                $reached ??= $ip;
+                // Most websites send the same certificate on IPv4 and IPv6: one report with both addresses
+                $id = $found['sha256'].count($found['chain']).($found['trusted'] ? 't' : 'f');
+                if (isset($certs[$id])) $certs[$id]['ips'][] = $ip; else $certs[$id] = ['ips' => [$ip]] + $found;
+            } catch (RuntimeException $e) { $failed[] = ['ip' => $ip, 'error' => $e->getMessage()]; }
         }
-        foreach (['TLS 1.2'=>STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT,'TLS 1.3'=>STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT] as $name=>$method) {
-            $probe = null;
+        $protocols = [];
+        foreach (['TLS 1.3'=>STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT,'TLS 1.2'=>STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT,'TLS 1.1'=>STREAM_CRYPTO_METHOD_TLSv1_1_CLIENT,'TLS 1.0'=>STREAM_CRYPTO_METHOD_TLSv1_0_CLIENT] as $name=>$method) {
+            if ($reached === null) break;
+            $old = in_array($name, ['TLS 1.1','TLS 1.0'], true); $s = null;
             try {
-                $probe = $this->socket($host,$addresses[0],443,false);
-                $ok = @stream_socket_enable_crypto($probe,true,$method) === true;
-                $rows[] = [$name,$ok?'Pass':'—',$ok?'Handshake geslaagd op '.$addresses[0]:'Handshake niet gelukt op '.$addresses[0]];
-            } catch (RuntimeException $e) { $rows[] = [$name,'—',$e->getMessage()]; }
-            finally { if (is_resource($probe)) fclose($probe); }
+                // Without the lowered security level this server itself would refuse the old versions
+                $s = $this->socket($host,$reached,443,false,false,'ALL:@SECLEVEL=0');
+                $on = $this->crypto($s,$method);
+                $protocols[] = $old ? ['name'=>$name,'state'=>$on?'fail':'pass','text'=>$on?'Ingeschakeld · verouderd, beter uitzetten':'Uitgeschakeld · zo hoort het']
+                    : ['name'=>$name,'state'=>$on?'pass':($name==='TLS 1.2'?'none':'warn'),'text'=>$on?($name==='TLS 1.3'?'Ondersteund · nieuwste versie':'Ondersteund · nog veilig'):'Niet ondersteund'];
+            } catch (RuntimeException $e) { $protocols[] = ['name'=>$name,'state'=>'none','text'=>'Niet gemeten']; }
+            finally { if (is_resource($s)) fclose($s); }
         }
-        return ['title'=>'SSL/TLS-rapport','columns'=>['Controle','Resultaat','Details'],'rows'=>$rows];
+        return ['title'=>'SSL/TLS-rapport','certs'=>array_values($certs),'failed'=>$failed,'protocols'=>$protocols,'caa'=>$this->caa($host),
+            'seconds'=>round(microtime(true)-$start,2),'note'=>'Niet gecontroleerd: intrekking van het certificaat (CRL/OCSP) en post-quantum-sleuteluitwisseling.'];
     }
 
     private function smtpReply($s): array

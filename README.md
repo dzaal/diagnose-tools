@@ -7,9 +7,9 @@ php -S 127.0.0.1:8080
 ```
 
 - DNS toont A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google, elke resolver in een eigen tab. Bij TXT staat SPF bovenaan, de rest op alfabet.
-- SSL/TLS toont de handshake, certificaatvalidatie, namen, geldigheid en keten.
+- SSL/TLS toont of het certificaat wordt vertrouwd, de resterende dagen, namen, sleutel, keten (met PEM), CAA en welke TLS-versies aanstaan. IPv4 en IPv6 met hetzelfde certificaat staan in één rapport. Intrekking wordt niet gecontroleerd.
 - DMARC controleert het expliciete domeinrecord, beleid, syntaxis, dubbele records en externe autorisatie.
 - SMTP controleert MX, PTR, banner, verbindingstijd, EHLO en STARTTLS. Er worden geen berichten verstuurd.
-- Paginatest toont redirects, het document, statische bronnen en HTTP-timings. De test voert geen JavaScript uit.
+- Paginatest zet zelf https:// voor een domeinnaam en toont redirects, het document, statische bronnen en HTTP-timings. De test voert geen JavaScript uit.
 
 De probes werken met publieke DNS en vastgezette publieke IP-adressen, vaste protocollen, time-outs en download- en requestlimieten. De openbare interface biedt geen open-relayprobe. Een meting geeft het perspectief van de server waarop deze tool draait.
