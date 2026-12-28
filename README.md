@@ -1,0 +1,15 @@
+# Diagnose Tools
+
+Openbare, zelfstandige diagnosetools van Microscience. PHP 8.2 of nieuwer met cURL, OpenSSL en DOM. Intl ondersteunt domeinnamen met diakrieten.
+
+```sh
+php -S 127.0.0.1:8080
+```
+
+- DNS vergelijkt A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google.
+- SSL/TLS toont de handshake, certificaatvalidatie, namen, geldigheid en keten.
+- DMARC controleert het expliciete domeinrecord, beleid, syntaxis, dubbele records en externe autorisatie.
+- SMTP controleert MX, PTR, banner, verbindingstijd, EHLO en STARTTLS. Er worden geen berichten verstuurd.
+- Paginatest toont redirects, het document, statische bronnen en HTTP-timings. De test voert geen JavaScript uit.
+
+De probes werken met publieke DNS en vastgezette publieke IP-adressen, vaste protocollen, time-outs en download- en requestlimieten. De openbare interface biedt geen open-relayprobe. Een meting geeft het perspectief van de server waarop deze tool draait.
