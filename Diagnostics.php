@@ -86,6 +86,24 @@ final class Diagnostics
         return match($status) {0 => 'NOERROR', 2 => 'SERVFAIL', 3 => 'NXDOMAIN', 5 => 'REFUSED', null => 'Geen antwoord', default => (string)$status};
     }
 
+    /** TXT records in reading order: SPF first, the others alphabetically (Cloudflare quotes the text, Google does not always) */
+    private static function sortTxt(array $records): array
+    {
+        $text = static fn(array $r): string => trim((string)$r['data'], "\" \t");
+        $spf = static fn(string $t): int => preg_match('/^v=spf1(\s|$)/i', $t) ? 0 : 1;
+        usort($records, static fn(array $a, array $b): int => [$spf($text($a)), strtolower($text($a))] <=> [$spf($text($b)), strtolower($text($b))]);
+        return $records;
+    }
+
+    /** The names of a certificate as a list, without the "DNS:" OpenSSL puts before each of them */
+    private static function certificateNames(string $san): array
+    {
+        $names = array_map(static fn(string $n): string => preg_replace(['/^DNS:/', '/^IP Address:/'], ['', 'IP '], trim($n)), explode(',', $san));
+        $names = array_values(array_unique(array_filter($names, 'strlen')));
+        usort($names, 'strnatcasecmp');
+        return $names;
+    }
+
     public function dns(string $domain): array
     {
         $groups = [];
@@ -93,6 +111,7 @@ final class Diagnostics
             foreach (['cloudflare','google'] as $name) {
                 $answer = $this->query($domain, $type, $name);
                 $rr = $this->records($answer, $code);
+                if ($type === 'TXT') $rr = self::sortTxt($rr);
                 $groups[$name][] = [$type, self::status($answer['Status']), !empty($answer['AD']) ? 'Ja' : '—',
                     implode("\n", array_map(static fn(array $r): string => $r['name'] . ' · ' . $r['TTL'] . ' s · ' . $r['data'], $rr)) ?: '—'];
             }
@@ -210,7 +229,7 @@ final class Diagnostics
                     $rows[] = ['Onderwerp en uitgever','',($cert['subject']['CN'] ?? '—').' → '.($cert['issuer']['CN'] ?? '—')];
                     $rows[] = ['Geldigheid','',gmdate('Y-m-d H:i T',$cert['validFrom_time_t']).' – '.gmdate('Y-m-d H:i T',$cert['validTo_time_t'])];
                     $rows[] = ['Resterend','',floor(($cert['validTo_time_t']-time())/86400).' dagen'];
-                    $rows[] = ['Certificaatnamen','',$cert['extensions']['subjectAltName'] ?? '—'];
+                    $rows[] = ['Certificaatnamen','',self::certificateNames($cert['extensions']['subjectAltName'] ?? '') ?: '—'];
                     $key = openssl_pkey_get_public($options['peer_certificate']);
                     $keyInfo = $key ? openssl_pkey_get_details($key) : false;
                     $rows[] = ['Sleutel en handtekening','',($keyInfo['bits'] ?? '—').' bits · '.($cert['signatureTypeSN'] ?? '—')];
