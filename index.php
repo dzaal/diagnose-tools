@@ -8,17 +8,24 @@ require __DIR__.'/Language.php';
 $language=Language::choose($_GET,$_COOKIE);
 header('Content-Language: '.$language);
 $label=static fn(string $text): string=>htmlspecialchars(Language::text($text,$language),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
+require __DIR__.'/PageTest.php';
 
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header('X-Robots-Tag: noindex');
 
-function allowedRequest(): bool
+function workFolder(): string
 {
     $folder = sys_get_temp_dir().'/microscience-diagnose-'.substr(hash('sha256',__DIR__),0,16);
-    if (!is_dir($folder) && !@mkdir($folder,0700) && !is_dir($folder)) return false;
-    if (is_link($folder)) return false;
+    if ((!is_dir($folder) && !@mkdir($folder,0700) && !is_dir($folder)) || is_link($folder)) throw new RuntimeException('De werkmap is niet beschikbaar.');
+    return $folder;
+}
+
+/** A page test costs more than a lookup: it starts a browser */
+function allowedRequest(int $cost): bool
+{
+    $folder = workFolder();
     $file = $folder.'/limits.json';
     if (is_link($file)) return false;
     $fp = @fopen($file,'c+');
@@ -29,8 +36,8 @@ function allowedRequest(): bool
         $state = json_decode(stream_get_contents($fp),true) ?: [];
         $state = array_values(array_filter($state,static fn(array $r):bool=>$r[0]>$now-60));
         $own = count(array_filter($state,static fn(array $r):bool=>$r[1]===$id));
-        if ($own>=12 || count($state)>=36) return false;
-        $state[]=[$now,$id];
+        if ($own+$cost>12 || count($state)+$cost>36) return false;
+        array_push($state,...array_fill(0,$cost,[$now,$id]));
         rewind($fp);
         return ftruncate($fp,0) && fwrite($fp,json_encode($state))!==false;
     } finally { fclose($fp); }
@@ -57,10 +64,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
             'ip'=>Diagnostics::ipAddress($input['target']),
             default=>Diagnostics::host($input['target'])
         };
-        if(!allowedRequest()){ http_response_code(429); throw new RuntimeException('De tijdelijke limiet is bereikt. Probeer het over een minuut opnieuw.'); }
+        if(!allowedRequest($input['tool']==='page'?2:1)){ http_response_code(429); throw new RuntimeException('De tijdelijke limiet is bereikt. Probeer het over een minuut opnieuw.'); }
         $d=new Diagnostics();
         $result=match($input['tool']){
-            'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'ip'=>$d->ipLookup($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target)
+            'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'ip'=>$d->ipLookup($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target,workFolder())
         };
         $draft=(new Reports())->draft($input['tool'],$target,$result);
         echo json_encode(Language::report(['ok'=>true,'target'=>$target,'draft'=>$draft,'measured'=>time()]+$result,$language),JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
@@ -93,7 +100,7 @@ if ($route && $route['id'] !== '') {
     }
 }
 $nonce=base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!doctype html>
@@ -112,7 +119,15 @@ header('Content-Type: text/html; charset=utf-8');
 .report h3{margin:0;padding:11px 22px;background:#eaf0f8;border-block:1px solid var(--line);font-size:1rem}.details{display:grid;grid-template-columns:1fr 1fr;gap:16px 28px;margin:0;padding:18px 22px}.details .wide{grid-column:1/-1}.details dd small{display:block;font-weight:400;color:var(--muted);font-size:.84rem}
 .chain{list-style:none;margin:0;padding:18px 22px;display:grid;gap:18px}.chain li{display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:center;border-left:3px solid var(--blue);padding-left:14px}.chain li.root{border-color:var(--green)}.chain .role{font-size:.78rem;font-weight:700;color:var(--blue)}.chain .root .role{color:var(--green)}.chain p{margin:0;overflow-wrap:anywhere}.chain .sub{color:var(--muted);font-size:.86rem}.chain .acts{display:flex;gap:6px}.acts button{border:1px solid #aebed4;border-radius:7px;background:var(--sheet);color:var(--blue);padding:5px 11px;font:inherit;font-size:.84rem;font-weight:650;cursor:pointer}.chain-end{margin:0;padding:0 22px 18px;color:var(--muted);font-size:.86rem}
 .protocols{list-style:none;margin:0;padding:18px 22px;display:grid;grid-template-columns:1fr 1fr;gap:12px}.protocols li{border:1px solid var(--line);border-radius:10px;padding:11px 14px;display:flex;gap:11px}.protocols li.fail{border-color:#ecc3c6;background:#fdf4f4;color:inherit;font-weight:400}.protocols b{display:block}.protocols span:last-child{font-size:.88rem;color:var(--muted)}.unreached{margin:14px 0 0;color:var(--red)}
-.names{list-style:none;margin:0;padding:0;columns:13rem;column-gap:28px;white-space:normal}.names li{break-inside:avoid;padding:1px 0;font-weight:400}.table-wrap tr:last-child td{border-bottom:0}.pass{color:var(--green);font-weight:750}.fail{color:var(--red);font-weight:750}.warn{color:var(--orange);font-weight:750}.summary{display:flex;gap:14px 28px;flex-wrap:wrap;padding:16px 0 4px;margin:0}.summary div{min-width:100px}.summary dt{font-size:.82rem;color:var(--muted)}.summary dd{margin:0;font-size:1.4rem;font-weight:700}.water{margin:18px 0}.water h3{margin:0 0 10px}.timing-legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:.82rem}.timing-legend span:before{content:"";display:inline-block;width:10px;height:10px;margin-right:5px;border-radius:2px;background:currentColor}.timing-legend .dns-key{color:#8558b5}.timing-legend .conn-key{color:#2877af}.timing-legend .wait-key{color:#078371}.timing-legend .load-key{color:#9e6502}.water-row{display:grid;grid-template-columns:minmax(90px,210px) minmax(110px,1fr) 64px;gap:8px;align-items:center;padding:5px 0;font-size:.81rem}.water-row span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.water-row svg{width:100%;height:13px;display:block;background:var(--light);border-radius:3px}.water-row span:last-child{text-align:right;font-variant-numeric:tabular-nums}@media(max-width:620px){.expiry{grid-template-columns:1fr;padding:16px}.days{justify-self:start}.facts,.details,.protocols{grid-template-columns:1fr}.report-top,.report h3,.details,.chain,.protocols{padding-inline:16px}.checks{padding:0 16px 16px}.chain-end{padding-inline:16px}.chain li{grid-template-columns:1fr}.shell{width:calc(100% - 26px)}main{padding-top:36px}.tabs{padding:0 8px}.tabs button{padding:12px 9px 9px;font-size:.86rem}form{padding:16px}.form-line{grid-template-columns:1fr}.submit{justify-self:start}}
+.names{list-style:none;margin:0;padding:0;columns:13rem;column-gap:28px;white-space:normal}.names li{break-inside:avoid;padding:1px 0;font-weight:400}.table-wrap tr:last-child td{border-bottom:0}.pass{color:var(--green);font-weight:750}.fail{color:var(--red);font-weight:750}.warn{color:var(--orange);font-weight:750}
+.intro{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:22px;padding:22px}.intro.no-shot{grid-template-columns:1fr}.shot{padding:0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--light);cursor:zoom-in;align-self:start;line-height:0}.shot img,.large img{width:100%;height:auto;display:block}.large{width:min(1280px,94vw);max-width:none;padding:0;border:0;border-radius:12px;background:var(--sheet)}.large::backdrop{background:#0d1a30b8}.large button{margin:12px;border:1px solid #aebed4;border-radius:7px;background:var(--sheet);color:var(--blue);padding:7px 14px;font:inherit;font-weight:650;cursor:pointer}
+.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:0}.no-shot .tiles{grid-template-columns:repeat(3,1fr)}.tiles div{border:1px solid var(--line);border-radius:8px;padding:10px 14px}.report .tiles dd{font-size:1.5rem;font-weight:700;letter-spacing:-.02em}.grade{display:inline-grid;place-items:center;min-width:1.7em;height:1.7em;border-radius:6px;color:#fff;font-weight:750;font-size:.86em;background:var(--muted);flex:none}.grade.good{background:var(--green)}.grade.fair{background:var(--orange)}.grade.poor{background:var(--red)}
+.advice{padding:6px 22px}.point{border-bottom:1px solid var(--line)}.point:last-child{border-bottom:0}.point-head{display:grid;grid-template-columns:auto 2.2em 1fr;gap:12px;align-items:center;padding:11px 0}summary{cursor:pointer}summary:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}.point summary{list-style:none;grid-template-columns:auto 2.2em 1fr auto}.point summary::-webkit-details-marker,.req summary::-webkit-details-marker{display:none}.point summary:after{content:"Toon bestanden";color:var(--blue);font-size:.84rem;font-weight:650}.point[open] summary:after{content:"Verberg"}.point p{margin:0;color:var(--muted);font-size:.9rem}.points{font-variant-numeric:tabular-nums;font-weight:650}.point ul{margin:0 0 14px;padding:0 0 0 82px;font-size:.84rem;overflow-wrap:anywhere;color:var(--muted)}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:24px 34px;padding:18px 22px}.split h4{margin:0 0 6px;font-size:.92rem}.shares{width:100%;border-collapse:collapse;font-size:.86rem;font-variant-numeric:tabular-nums}.shares th{text-align:left;font-weight:400;overflow-wrap:anywhere;padding:5px 10px 5px 0}.shares td{text-align:right;white-space:nowrap;padding:5px 0 5px 10px}.shares tr{border-bottom:1px solid var(--line)}.shares .share{width:28%}.shares i{display:block;height:8px;min-width:2px;border-radius:4px;background:var(--blue)}
+.files{padding:18px 22px}.file-tools{display:grid;grid-template-columns:200px minmax(0,320px);gap:14px}.file-tools label{font-size:.82rem;margin-bottom:4px}.file-tools input,select{width:100%;padding:8px 11px;border:1px solid #aebed4;border-radius:8px;background:#fcfdff;color:var(--ink);font:inherit;font-size:.92rem;height:42px}.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:14px 0 8px;font-size:.82rem;color:var(--muted)}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
+.legend .line{width:2px;height:12px;vertical-align:-2px;background:var(--red)}.axis{display:grid;grid-template-columns:3em minmax(0,240px) 86px 66px minmax(60px,1fr) 64px;gap:10px;font-size:.76rem;color:var(--muted);padding-bottom:3px}.axis div{grid-column:5;display:flex;justify-content:space-between;font-variant-numeric:tabular-nums}.req{border-top:1px solid var(--line)}.req summary{list-style:none;display:grid;grid-template-columns:3em minmax(0,240px) 86px 66px minmax(60px,1fr) 64px;gap:10px;align-items:center;padding:6px 0;font-size:.84rem}.req summary:hover{background:var(--light)}.req svg{width:100%;height:14px;display:block;background:var(--light);border-radius:3px}.req-name{overflow:hidden}.req-name b,.req-name small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.req-name b{font-weight:600}.req-name small,.req-type{color:var(--muted)}.req-size,.req-time{text-align:right;font-variant-numeric:tabular-nums}.code{font-weight:700;font-variant-numeric:tabular-nums}.code.good{color:var(--green)}.code.fair{color:var(--orange)}.code.poor{color:var(--red)}.req-facts{display:grid;grid-template-columns:repeat(4,1fr);gap:10px 18px;margin:0;padding:10px 0 16px 3.6em;font-size:.86rem}.req-facts .wide{grid-column:1/-1}.report .req-facts dd{font-weight:400}.more{margin-top:14px;border:1px solid #aebed4;border-radius:7px;background:var(--sheet);color:var(--blue);padding:8px 15px;font:inherit;font-weight:650;cursor:pointer}
+@media(max-width:820px){.axis{display:block}.intro{grid-template-columns:1fr}.req summary{grid-template-columns:3em minmax(0,1fr) 62px 60px}.req-type{display:none}.req svg{grid-column:1/-1;order:9}.req-facts{grid-template-columns:1fr 1fr;padding-left:0}}
+@media(max-width:620px){.intro,.split,.files{padding:16px}.advice{padding:4px 16px}.split,.file-tools{grid-template-columns:1fr}.no-shot .tiles{grid-template-columns:1fr 1fr}.point ul{padding-left:18px}.point-head,.point summary{grid-template-columns:auto 2em 1fr}.point summary:after{grid-column:3}.expiry{grid-template-columns:1fr;padding:16px}.days{justify-self:start}.facts,.details,.protocols{grid-template-columns:1fr}.report-top,.report h3,.details,.chain,.protocols{padding-inline:16px}.checks{padding:0 16px 16px}.chain-end{padding-inline:16px}.chain li{grid-template-columns:1fr}.shell{width:calc(100% - 26px)}main{padding-top:36px}.tabs{padding:0 8px}.tabs button{padding:12px 9px 9px;font-size:.86rem}form{padding:16px}.form-line{grid-template-columns:1fr}.submit{justify-self:start}}
 .dns-records{display:grid;gap:8px;white-space:normal}.dns-record{display:grid;grid-template-columns:12ch minmax(0,1fr);gap:10px;align-items:start}.dns-record+.dns-record{padding-top:8px;border-top:1px solid var(--line)}.dns-ttl{display:block;width:12ch;white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--muted)}.dns-data{min-width:0}.dns-owner,.dns-value{display:block;overflow-wrap:anywhere;white-space:pre-wrap}.dns-owner{color:var(--muted);font-size:.77rem}.dns-value{font-family:ui-monospace,Consolas,monospace}.dns-spf{margin-top:5px;font-size:.81rem}.dns-spf ul{margin:3px 0 0;padding-left:17px}
 .share-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0}.share-row button{border:1px solid var(--blue);border-radius:8px;background:var(--sheet);color:var(--blue);padding:7px 12px;font:inherit;font-weight:650;cursor:pointer}.share-row button:disabled{opacity:.6;cursor:wait}.share-row input{width:min(100%,36rem);padding:7px 9px;font-size:.85rem}.share-row p{margin:0}.share-row .hint{font-size:.84rem}.measured{font-size:.84rem;color:var(--muted);margin:7px 0 0}
 .top-links{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px}
@@ -154,7 +169,7 @@ const tools={
  tls:[t("Start SSL-analyse"),t("Bekijk de TLS-verbinding, geldigheid, hostnamen en certificaatketen.")],
  dmarc:[t("Controleer DMARC"),t("Controleer de publicatie, syntaxis, het beleid en toestemming voor externe rapportage.")],
  smtp:[t("Test SMTP"),t("Meet de verbinding met de MX-servers en controleer reverse DNS, de banner en STARTTLS.")],
- page:[t("Meet de pagina"),t("Meet het document, doorverwijzingen en gevonden webbronnen met een waterval per request.")]
+ page:[t("Meet de pagina"),'Laad de pagina in een browser: schermafbeelding, laadtijd, verbeterpunten en een waterval per request.']
 };
 const byId=id=>document.getElementById(id);
 const result=byId('result'),status=byId('status'),target=byId('target'),submit=byId('submit');
@@ -185,28 +200,6 @@ function select(name,focus){
  if(focus)target.focus();
 }
 for(const button of tabs)button.addEventListener('click',()=>select(button.dataset.type,true));
-const ns='http://www.w3.org/2000/svg';
-function waterfall(rows,timings){
- const box=element('div',undefined,'water');box.append(element('h3',t("Timing per request")));
- const legend=element('div',undefined,'timing-legend');
- [['DNS','dns-key'],[t("Connect en TLS"),'conn-key'],[t("Wachten op antwoord"),'wait-key'],['Download','load-key']].forEach(([l,c])=>legend.append(element('span',l,c)));
- box.append(legend);
- const value=x=>parseFloat(x)||0, max=Math.max(1,...rows.map((r,i)=>(timings[i]||0)+value(r[4])+value(r[8])));
- for(const [i,row] of rows.entries()){
-  if(row[8]==='—')continue;
-  const dns=value(row[4]),connect=Math.max(value(row[5]),value(row[6])),wait=Math.max(0,value(row[7])-connect),load=Math.max(0,value(row[8])-value(row[7]));
-  const label=element('span',row[1]);label.title=row[1];
-  const line=element('div',undefined,'water-row'),svg=document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox','0 0 600 13');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');
-  let offset=timings[i]||0;
-  [dns,connect,wait,load].forEach((time,i)=>{
-    const rect=document.createElementNS(ns,'rect');rect.setAttribute('x',offset*600/max);rect.setAttribute('width',time*600/max);
-    rect.setAttribute('height',13);rect.setAttribute('fill',['#8558b5','#2877af','#078371','#9e6502'][i]);svg.append(rect);offset+=time;
-  });
-  line.append(label,svg,element('span',row[8]));box.append(line);
- }
- return box;
-}
 
 function dnsRecordList(records){
  const list=element('div',undefined,'dns-records');
@@ -332,6 +325,92 @@ function tlsReport(data){
  if(data.certs.length>1)out.push(...groupTabs(t("IP-adres"),data.certs.map(c=>({...c,label:c.ips.join(t(" en "))})),c=>certificateReport(data,c),0));
  return out;
 }
+const size=b=>b>=1e6?(b/1e6).toLocaleString(locale,{maximumFractionDigits:1})+' MB':b>=1000?Math.round(b/1000).toLocaleString(locale)+' kB':b+' B';
+const time=ms=>ms===null||ms===undefined?'—':ms>=1000?(ms/1000).toLocaleString(locale,{maximumFractionDigits:2})+' s':ms+' ms';
+const host=url=>{try{return new URL(url).hostname;}catch{return url;}};
+const failed=r=>r.status>=400||(!r.status&&r.error&&r.error!=='niet opgehaald'&&!r.error.startsWith('afgebroken'));
+const phases=[['blocked','Wachtrij','#8c9aae'],['connect','DNS en verbinden','#2877af'],['ssl','TLS','#8558b5'],['wait',t("Wachten op antwoord"),'#c98a12'],['receive','Download','#078371']];
+const ns='http://www.w3.org/2000/svg';
+function gradeBadge(grade){return element('span',grade,'grade '+(grade<'C'?'good':grade<'E'?'fair':'poor'));}
+// One table: how the size or the number of requests is divided over the types or the domains
+function shares(title,groups,total,show){
+ const box=element('div'),table=element('table',undefined,'shares');box.append(element('h4',title),table);
+ Object.entries(groups).filter(([,v])=>v>0).sort((a,b)=>b[1]-a[1]).forEach(([name,v],i,all)=>{
+  if(i>7)return;
+  const rest=i===7&&all.length>8?all.slice(7).reduce((n,x)=>n+x[1],0):0,n=rest||v,part=n/total*100,tr=table.insertRow(),bar=element('i');
+  const label=element('th',rest?'Overige':name);label.scope='row';
+  bar.style.width=part+'%';const cell=tr.insertCell();tr.prepend(label);cell.className='share';cell.append(bar);
+  tr.insertCell().textContent=part.toLocaleString(locale,{maximumFractionDigits:1})+'%';tr.insertCell().textContent=show(n);
+ });
+ return box;
+}
+function requestRow(r,max,load){
+ const row=element('details',undefined,'req'),head=element('summary'),name=element('span',undefined,'req-name');
+ const path=(()=>{try{const u=new URL(r.url);return (u.pathname.split('/').filter(Boolean).pop()||u.hostname)+(u.pathname==='/'?'':u.search);}catch{return r.url;}})();
+ name.append(element('b',path),element('small',host(r.url)));name.title=r.url;
+ const svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 1000 14');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('aria-hidden','true');
+ let at=r.start;
+ phases.forEach(([key,,color])=>{if(!r[key])return;const rect=document.createElementNS(ns,'rect');rect.setAttribute('x',at/max*1000);rect.setAttribute('width',Math.max(1.5,r[key]/max*1000));rect.setAttribute('height',14);rect.setAttribute('fill',color);svg.append(rect);at+=r[key];});
+ if(load){const line=document.createElementNS(ns,'rect');line.setAttribute('x',load/max*1000);line.setAttribute('width',2);line.setAttribute('height',14);line.setAttribute('fill','#a0222c');svg.append(line);}
+ const state=element('span',r.status||'—','code '+(failed(r)?'poor':r.status>=300?'fair':r.status?'good':''));
+ head.append(state,name,element('span',r.type,'req-type'),element('span',size(r.bytes),'req-size'),svg,element('span',time(r.total),'req-time'));
+ row.append(head);
+ row.addEventListener('toggle',()=>{
+  if(!row.open||row.children.length>1)return;
+  const list=[['Adres',r.url,{wide:true}],[t("Antwoord"),(r.status||'geen')+(r.error?' · '+r.error:'')],['Soort',r.mime||r.type],['Protocol',r.protocol||'—'],['Compressie',r.encoding||'geen'],['Cache-Control',r.cache||'—'],['Begint na',time(r.start)]];
+  phases.forEach(([key,label])=>list.push([label,time(r[key])]));
+  row.append(facts('req-facts',list));
+ });
+ return row;
+}
+function fileRequests(list,load){
+ const box=element('div',undefined,'files'),tools=element('div',undefined,'file-tools'),order=element('select'),filter=element('input'),rows=element('div'),more=element('button','','more');
+ const max=Math.max(1,load||0,...list.map(r=>r.start+(r.total||0)));let all=false;
+ order.id='order';filter.id='filter';filter.type='search';filter.placeholder='bijv. .js of googletagmanager';more.type='button';
+ const sorts={'Laadvolgorde':()=>0,'Grootste eerst':(a,b)=>b.bytes-a.bytes,'Traagste eerst':(a,b)=>(b.total||0)-(a.total||0),'Langst gewacht':(a,b)=>b.wait-a.wait,'Fouten eerst':(a,b)=>failed(b)-failed(a),'Domein':(a,b)=>host(a.url).localeCompare(host(b.url)),'Soort':(a,b)=>a.type.localeCompare(b.type)};
+ Object.keys(sorts).forEach(name=>order.append(element('option',name)));
+ [['Sorteren',order],['Filter op adres',filter]].forEach(([text,field])=>{const label=element('label',text);label.htmlFor=field.id;const cell=element('div');cell.append(label,field);tools.append(cell);});
+ const legend=element('div',undefined,'legend');
+ phases.forEach(([,label,color])=>{const item=element('span',label),dot=element('i');dot.style.background=color;item.prepend(dot);legend.append(item);});
+ if(load){const item=element('span','Pagina geladen'),line=element('i',undefined,'line');item.prepend(line);legend.append(item);}
+ const axis=element('div',undefined,'axis'),scale=element('div');[0,.25,.5,.75,1].forEach(n=>scale.append(element('span',time(Math.round(max*n)))));axis.setAttribute('aria-hidden','true');axis.append(scale);
+ const draw=()=>{
+  const found=list.filter(r=>r.url.toLowerCase().includes(filter.value.trim().toLowerCase())).sort(sorts[order.value]);
+  rows.replaceChildren(...found.slice(0,all?undefined:25).map(r=>requestRow(r,max,load)));
+  if(!found.length)rows.append(element('p','Geen request met deze tekst in het adres.','hint'));
+  more.hidden=all||found.length<=25;more.textContent='Toon alle '+found.length+' requests';
+ };
+ order.addEventListener('change',draw);filter.addEventListener('input',draw);more.addEventListener('click',()=>{all=true;draw();});
+ box.append(tools,legend,axis,rows,more);draw();return box;
+}
+function pageReport(data){
+ const box=element('div',undefined,'surface report'),top=element('div',undefined,'report-top'),verdict=element('p',undefined,'verdict');
+ verdict.append(data.load===null?'De pagina was niet op tijd klaar':'Geladen in '+time(data.load));
+ top.append(verdict,element('p',data.final+' · antwoord '+(data.status||'—'),'meta'));box.append(top);
+ const intro=element('div',undefined,'intro'+(data.shot?'':' no-shot')),count=data.requests.length;
+ if(data.shot){
+  const src='data:image/webp;base64,'+data.shot,open=element('button',undefined,'shot'),small=element('img'),dialog=element('dialog',undefined,'large'),large=element('img'),close=element('button','Sluiten');
+  small.src=large.src=src;small.alt=large.alt='Schermafbeelding van '+host(data.final);small.width=large.width=1280;small.height=large.height=800;
+  open.type=close.type='button';open.setAttribute('aria-label','Vergroot de schermafbeelding');open.append(small);open.addEventListener('click',()=>dialog.showModal());
+  close.addEventListener('click',()=>dialog.close());dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});dialog.append(large,close);intro.append(open,dialog);
+ }
+ const score=element('span');score.append(gradeBadge(data.grade),' '+data.score);
+ intro.append(facts('tiles',[['Cijfer',score],['Laadtijd',time(data.load)],['Paginagrootte',size(data.bytes)],['Requests',String(count)],['Serverreactie',time(data.reaction)],['Eerste beeld',time(data.paint)]]));
+ box.append(intro,element('h3','Verbeterpunten'));
+ const advice=element('div',undefined,'advice');
+ data.advice.forEach(a=>{
+  const has=a.files.length>0,row=element(has?'details':'div',undefined,'point'),head=element(has?'summary':'div',undefined,'point-head'),text=element('div');
+  text.append(element('b',a.name),element('p',a.text));head.append(gradeBadge(a.grade),element('span',String(a.score),'points'),text);row.append(head);
+  if(has){const files=element('ul');a.files.forEach(f=>files.append(element('li',f)));if(a.more)files.append(element('li','en nog '+a.more));row.append(files);}
+  advice.append(row);
+ });
+ const sum=(key,value)=>data.requests.reduce((o,r)=>{const k=key(r);o[k]=(o[k]||0)+value(r);return o;},{}),one=()=>1,bytes=r=>r.bytes,type=r=>failed(r)?'Fout':r.type,number=n=>n.toLocaleString(locale);
+ const split=element('div',undefined,'split');
+ split.append(shares('Grootte per soort',sum(type,bytes),data.bytes||1,size),shares('Requests per soort',sum(type,one),count,number),
+  shares('Grootte per domein',sum(r=>host(r.url),bytes),data.bytes||1,size),shares('Requests per domein',sum(r=>host(r.url),one),count,number),shares('Antwoordcodes',sum(r=>r.status?String(r.status):t("Geen antwoord"),one),count,number));
+ box.append(advice,element('h3','Verdeling'),split,element('h3','Requests'),fileRequests(data.requests,data.load));
+ return box;
+}
 function shareControls(data){
  const row=element('div',undefined,'share-row');
  const button=element('button',data.shared?t("Kopieer deellink"):t("Deel rapport"));button.type='button';
@@ -363,12 +442,7 @@ function render(data){
  }
  if(data.draft||data.shared)result.append(shareControls(data));
  else if('draft' in data)result.append(element('p',t("Delen is tijdelijk niet beschikbaar voor deze meting."),'hint'));
- if(data.summary){
-  const summary=element('dl',undefined,'summary');
-  data.summary.forEach(([label,value])=>{const cell=element('div');cell.append(element('dt',label),element('dd',value));summary.append(cell);});
-  result.append(summary,waterfall(data.rows,data.timings||[]));
- }
- result.append(...(data.certs?tlsReport(data):data.groups?groupTabs('Resolver',data.groups,g=>resultTable(data.columns,g.rows),group,n=>{group=n;}):[resultTable(data.columns,data.rows)]));
+ result.append(...(data.requests?[pageReport(data)]:data.certs?tlsReport(data):data.groups?groupTabs('Resolver',data.groups,g=>resultTable(data.columns,g.rows),group,n=>{group=n;}):[resultTable(data.columns,data.rows)]));
  if(data.links){
   const sources=element('div',undefined,'share-row');
   for(const entry of data.links){
@@ -384,7 +458,7 @@ byId('check').addEventListener('submit',async e=>{
  e.preventDefault();tidyTarget();
  if(active)active.abort();
  const task=new AbortController();active=task;submit.disabled=true;
- status.className='';status.textContent=t("Meting loopt…");result.hidden=true;
+ status.className='';status.textContent=tool==='page'?'De pagina wordt geladen in een browser. Dit duurt meestal 3 tot 20 seconden…':t("Meting loopt…");result.hidden=true;
  try{
   const response=await fetch(pageState.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({tool,target:target.value.trim()}),signal:task.signal});

@@ -235,7 +235,6 @@ final class Diagnostics
         return implode('', array_map('stripcslashes', $m[1]));
     }
 
-
     private function registrationJson(string $url, int $limit): array
     {
         for ($hop = 0; $hop < 4; $hop++) {
@@ -891,7 +890,7 @@ final class Diagnostics
         return ['url'=>$url,'status'=>$info['http_code'],'type'=>$info['content_type'] ?? '', 'headers'=>$headers,'body'=>$body,
             'bytes'=>(int)$info['size_download'],'at'=>$before,'dns'=>max(0,microtime(true)-$before-$info['total_time']),
             'connect'=>$info['connect_time'],'tls'=>(float)curl_getinfo($c,CURLINFO_APPCONNECT_TIME),
-            'ttfb'=>$info['starttransfer_time'],'total'=>$info['total_time'],'error'=>$error];
+            'ttfb'=>$info['starttransfer_time'],'total'=>$info['total_time'],'protocol'=>match($info['http_version'] ?? 0) {CURL_HTTP_VERSION_1_0=>'http/1.0',CURL_HTTP_VERSION_1_1=>'http/1.1',3,4,5=>'h2',30,31=>'h3',default=>''},'error'=>$error];
     }
 
     private function download(string $url,int $limit): array
@@ -905,10 +904,96 @@ final class Diagnostics
         return $hops;
     }
 
-    public function page(string $url): array
+    /** Loads the page in a browser, or without one: only fetches the page and what its HTML and CSS mention */
+    public function page(string $url, string $folder): array
+    {
+        $url = self::url($url);
+        $this->publicAddresses(parse_url($url, PHP_URL_HOST));
+        $found = PageTest::run($url, $folder, $this->timeLeft()) ?? $this->crawl($url);
+        $requests = $found['requests'];
+        $documents = array_values(array_filter($requests, static fn(array $r): bool => $r['main']));
+        $last = end($documents) ?: $requests[0];
+        $advice = self::advice($requests);
+        $weight = array_sum(array_column($advice, 'weight'));
+        $score = $weight ? (int)round(array_sum(array_map(static fn(array $a): float => $a['score'] * $a['weight'], $advice)) / $weight) : 0;
+        $browser = isset($found['scripts']);
+        $note = 'Gemeten vanaf de server waarop deze tool draait'.($browser ? ', in Chromium met een venster van 1280 × 800 en een lege cache.' : '. Zonder browser: scripts zijn niet uitgevoerd.')
+            .($browser && !$found['scripts'] ? ' JavaScript stond uit, omdat deze website niet op deze server staat; onderdelen die een script laadt ontbreken dus.' : '')
+            .($found['complete'] ? '' : ' De limiet voor tijd, omvang of aantal requests is bereikt: de meting is niet volledig.')
+            .' Het cijfer is een eigen telling en niet te vergelijken met dat van andere tools.';
+        return ['title' => 'Paginatest', 'requests' => $requests, 'load' => $found['load'], 'paint' => $found['paint'], 'dom' => $found['dom'], 'shot' => $found['shot'],
+            'bytes' => array_sum(array_column($requests, 'bytes')), 'status' => $last['status'], 'final' => $last['url'], 'reaction' => $last['status'] ? $last['wait'] : null,
+            'score' => $score, 'grade' => self::grade($score), 'advice' => $advice, 'note' => $note];
+    }
+
+    private static function grade(int $score): string
+    {
+        return match (true) {$score >= 90 => 'A', $score >= 80 => 'B', $score >= 70 => 'C', $score >= 60 => 'D', $score >= 50 => 'E', default => 'F'};
+    }
+
+    /** How long a browser may keep an answer, in seconds */
+    private static function keeps(array $r): int
+    {
+        $cache = strtolower($r['cache']);
+        if (str_contains($cache, 'no-store')) return 0;
+        if (preg_match('/max-age\s*=\s*"?(\d+)/', $cache, $m)) return (int)$m[1];
+        if (str_contains($cache, 'no-cache')) return 0;
+        return max(0, (int)strtotime($r['expires']) - time());
+    }
+
+    /** What makes the page slow, worst first: a score of 0 to 100 for each point, with the files that cause it */
+    public static function advice(array $requests): array
+    {
+        $line = static fn(float $value, float $good, float $bad): int => (int)round(max(0, min(1, ($bad - $value) / ($bad - $good))) * 100);
+        $share = static fn(array $wrong, array $all): int => (int)round((1 - count($wrong) / count($all)) * 100);
+        $number = static fn(float $n, int $digits = 0): string => number_format($n, $digits, ',', '.');
+        $good = array_filter($requests, static fn(array $r): bool => $r['status'] === 200);
+        $redirects = array_filter($requests, static fn(array $r): bool => in_array($r['status'], [301, 302, 303, 307, 308], true));
+        // Something the page itself stopped, or that this tool left out, is not a fault of the website
+        $broken = array_filter($requests, static fn(array $r): bool => $r['status'] >= 400 || ($r['status'] === 0 && !in_array($r['error'], ['', 'afgebroken door de pagina', 'niet opgehaald'], true)));
+        $list = [];
+        $add = static function (string $name, int $score, float $weight, string $text, array $files = []) use (&$list): void {
+            $list[] = ['name' => $name, 'score' => $score, 'grade' => self::grade($score), 'weight' => $weight, 'text' => $text, 'files' => array_slice(array_values(array_column($files, 'url')), 0, 12), 'more' => max(0, count($files) - 12)];
+        };
+
+        $documents = array_values(array_filter($good, static fn(array $r): bool => $r['main']));
+        if ($documents) {
+            $wait = end($documents)['wait'];
+            $add('Snelle serverreactie', $line($wait, 200, 1500), 2, 'De server deed er '.$number($wait).' ms over om de pagina te geven. Tot 200 ms is goed.');
+        }
+        $bytes = array_sum(array_column($requests, 'bytes'));
+        $large = array_filter($good, static fn(array $r): bool => $r['bytes'] >= 200_000);
+        usort($large, static fn(array $a, array $b): int => $b['bytes'] <=> $a['bytes']);
+        $add('Pagina klein houden', $line($bytes, 1_000_000, 6_000_000), 2, 'De pagina is '.($bytes >= 1_000_000 ? $number($bytes / 1_000_000, 1).' MB' : $number(ceil($bytes / 1000)).' kB').'. Tot 1 MB is goed.'.($large ? ' De grootste bestanden staan hieronder.' : ''), $large);
+        $text = array_filter($good, static fn(array $r): bool => $r['bytes'] > 1400 && preg_match('~^text/|javascript|json|xml~i', $r['mime']));
+        if ($text) {
+            $plain = array_filter($text, static fn(array $r): bool => $r['encoding'] === '');
+            $add('Tekstbestanden comprimeren', $share($plain, $text), 2, $plain ? 'Zonder gzip of Brotli: '.count($plain).' van de '.count($text).' tekstbestanden.' : 'Alle tekstbestanden zijn gecomprimeerd.', $plain);
+        }
+        $fixed = array_filter($good, static fn(array $r): bool => in_array($r['type'], ['CSS', 'Script', 'Afbeelding', 'Lettertype'], true));
+        if ($fixed) {
+            $short = array_filter($fixed, static fn(array $r): bool => self::keeps($r) < 604_800);
+            $add('Bestanden laten bewaren door de browser', $share($short, $fixed), 1.5, $short ? 'Korter dan een week te bewaren: '.count($short).' van de '.count($fixed).' vaste bestanden.' : 'Alle vaste bestanden mogen minstens een week worden bewaard.', $short);
+        }
+        $add('Geen mislukte requests', max(0, 100 - 25 * count($broken)), 1.5, $broken ? 'Mislukt: '.count($broken).'.' : 'Alles is geladen.', $broken);
+        $add('Minder requests', $line(count($requests), 25, 125), 1, count($requests).' requests. Tot 25 is goed.');
+        $add('Doorverwijzingen vermijden', max(0, 100 - 20 * count($redirects)), 1, $redirects ? 'Doorverwezen: '.count($redirects).'.' : 'Geen doorverwijzingen.', $redirects);
+        $secure = array_filter($good, static fn(array $r): bool => $r['protocol'] !== '' && str_starts_with($r['url'], 'https:'));
+        if ($secure) {
+            $old = array_filter($secure, static fn(array $r): bool => str_starts_with(strtolower($r['protocol']), 'http/1'));
+            $hosts = array_unique(array_map(static fn(array $r): string => (string)parse_url($r['url'], PHP_URL_HOST), $old));
+            $add('HTTP/2 of nieuwer', $share($old, $secure), 1, $old ? 'Via HTTP/1.1: '.count($old).' van de '.count($secure).' bestanden, van '.implode(', ', array_slice($hosts, 0, 5)).(count($hosts) > 5 ? ' en andere' : '').'.' : 'Alle bestanden kwamen via HTTP/2 of nieuwer.');
+        }
+        $hosts = count(array_unique(array_map(static fn(array $r): string => strtolower((string)parse_url($r['url'], PHP_URL_HOST)), $requests)));
+        $add('Weinig verschillende domeinen', max(0, min(100, 100 - 8 * ($hosts - 4))), .5, $hosts === 1 ? 'Alles komt van 1 domein.' : 'De bestanden komen van '.$hosts.' domeinen. Tot 4 is goed.');
+        usort($list, static fn(array $a, array $b): int => $a['score'] <=> $b['score'] ?: $b['weight'] <=> $a['weight']);
+        return $list;
+    }
+
+    private function crawl(string $url): array
     {
         $start=microtime(true);
-        $hops=$this->download(self::url($url),1_500_000);
+        $hops=$this->download($url,1_500_000);
         $page=end($hops);
         $queue=[];
         $add=static function(string $ref,string $base,string $type)use(&$queue):void {
@@ -949,17 +1034,16 @@ final class Diagnostics
                 }
             } catch (RuntimeException|InvalidArgumentException $e) { $items[]=['url'=>$u,'kind'=>$kind,'status'=>0,'error'=>$e->getMessage()]; }
         }
-        $rows=[];$timings=[];$total=0;
+        $requests=[];
         foreach($items as $r){
-            $total+=$r['bytes']??0;
-            $timings[]=isset($r['at'])?round(($r['at']-$start)*1000):null;
-            $metric=static fn($k)=>isset($r[$k])?round($r[$k]*1000).' ms':'—';
-            $rows[]=[$r['kind'], $r['url'], $r['status']?:'—',isset($r['bytes'])?number_format($r['bytes']).' B':'—',
-                $metric('dns'),$metric('connect'),$metric('tls'),$metric('ttfb'),$metric('total'),$r['error']];
+            $ms=static fn(string $k):int=>(int)round(($r[$k]??0)*1000);
+            $mime=strtolower($r['type']??'');
+            $type=match(true){$r['kind']==='Document'=>'HTML',str_contains($mime,'css')=>'CSS',str_contains($mime,'javascript')=>'Script',str_contains($mime,'font')=>'Lettertype',str_starts_with($mime,'image/')=>'Afbeelding',str_contains($mime,'html')=>'HTML',default=>'Overig'};
+            $before=max($ms('connect'),$ms('tls'));
+            $requests[]=['url'=>$r['url'],'type'=>$type,'status'=>(int)$r['status'],'bytes'=>$r['bytes']??0,'protocol'=>$r['protocol']??'','encoding'=>$r['headers']['content-encoding']??'','cache'=>$r['headers']['cache-control']??'',
+                'expires'=>$r['headers']['expires']??'','mime'=>$mime,'main'=>$r['kind']==='Document','start'=>isset($r['at'])?(int)round(($r['at']-$start)*1000):0,'blocked'=>0,'connect'=>$ms('dns')+$ms('connect'),'ssl'=>max(0,$ms('tls')-$ms('connect')),
+                'wait'=>max(0,$ms('ttfb')-$before),'receive'=>max(0,$ms('total')-$ms('ttfb')),'total'=>isset($r['total'])?$ms('dns')+$ms('total'):null,'error'=>$r['error']];
         }
-        $t=number_format(microtime(true)-$start,2);
-        return ['title'=>'Paginatest','columns'=>['Type','URL','HTTP','Transfer','DNS','Connect','TLS','TTFB','Totaal','Details'],'rows'=>$rows,'timings'=>$timings,
-            'summary'=>[['Requests',count($items)],['Transfer',number_format($total).' B'],['Meetduur',$t.' s'],['Documentstatus',$page['status']?:'—']],
-            'note'=>'Metingen vanaf deze server. De waterval bevat het document, doorverwijzingen en gevonden statische bronnen. De test voert geen JavaScript uit.'.($queue?' De limiet voor tijd of aantal requests is bereikt.':'')];
+        return ['requests'=>$requests,'load'=>(int)round((microtime(true)-$start)*1000),'dom'=>null,'paint'=>null,'shot'=>null,'complete'=>!$queue];
     }
 }

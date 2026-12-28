@@ -62,6 +62,9 @@ final class Reports
         if ($tool==='page') {
             $target = self::withoutQuery($target);
             foreach ($report['rows'] ?? [] as $i=>$row) if (isset($row[1]) && is_string($row[1])) $report['rows'][$i][1]=self::withoutQuery($row[1]);
+            foreach ($report['requests'] ?? [] as $i=>$request) $report['requests'][$i]['url']=self::withoutQuery((string)($request['url'] ?? ''));
+            foreach ($report['advice'] ?? [] as $i=>$point) $report['advice'][$i]['files']=array_map(static fn($url): string=>self::withoutQuery((string)$url),$point['files'] ?? []);
+            if (isset($report['final'])) $report['final']=self::withoutQuery((string)$report['final']);
         }
         try { $host=$tool==='ip'?Diagnostics::ipAddress($host):Diagnostics::host($host); }
         catch (InvalidArgumentException) { return null; }
