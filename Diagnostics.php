@@ -306,9 +306,21 @@ final class Diagnostics
                     $encrypted = @stream_socket_enable_crypto($s,true,STREAM_CRYPTO_METHOD_TLS_CLIENT) === true;
                     if ($encrypted) $this->smtpCommand($s,$ehloCommand);
                 }
-                $rows[] = ['SMTP TLS',$encrypted?'OK':'Waarschuwing',$encrypted?'STARTTLS met geldige certificaatketen en hostnaam.':($advertised?'STARTTLS aangeboden, TLS-validatie mislukt.':'STARTTLS ontbreekt.')];
-                $rows[] = ['SMTP Transaction Time','OK',number_format(microtime(true)-$start-$dnsElapsed,3).' s · verbinding, begroeting, EHLO en TLS'];
-                if (!$advertised || $encrypted) $this->smtpCommand($s,'QUIT');
+                $elapsed = microtime(true)-$start-$dnsElapsed;
+                $tlsSupported = $encrypted;
+                if ($advertised && !$encrypted && $this->timeLeft() > .5) {
+                    fclose($s); $s = null;
+                    try {
+                        $s = $this->socket($host,$ip,25,false);
+                        if ($this->smtpReply($s)[0] === 220 && $this->smtpCommand($s,$ehloCommand)[0] === 250 && $this->smtpCommand($s,'STARTTLS')[0] === 220) {
+                            $tlsSupported = @stream_socket_enable_crypto($s,true,STREAM_CRYPTO_METHOD_TLS_CLIENT) === true;
+                        }
+                    } catch (RuntimeException) {}
+                }
+                $rows[] = ['SMTP TLS',$tlsSupported?'OK':'Waarschuwing',$tlsSupported?'STARTTLS-handshake geslaagd.':($advertised?'STARTTLS aangeboden, handshake mislukt.':'STARTTLS ontbreekt.')];
+                if ($advertised) $rows[] = ['SMTP TLS Certificate',$encrypted?'OK':'Waarschuwing',$encrypted?'Certificaatketen en MX-hostnaam geldig.':'Validatie van certificaatketen of MX-hostnaam mislukt.'];
+                $rows[] = ['SMTP Transaction Time','OK',number_format($elapsed,3).' s · verbinding, begroeting, EHLO en TLS'];
+                if (is_resource($s) && (!$advertised || $tlsSupported)) $this->smtpCommand($s,'QUIT');
             } catch (RuntimeException $e) { $rows[] = [$host,'Fail',$e->getMessage()]; }
             finally { if (is_resource($s)) fclose($s); }
         }
