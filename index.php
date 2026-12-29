@@ -299,11 +299,11 @@ function certificateReport(data,c){
  right.append(until,bar,element('p',t("Gestreept: gebruikelijke periode om te verlengen"),'life-key'),
   facts('facts',[[t("Uitgegeven"),day(c.from)],[t("Looptijd"),total+t(" dagen")],[t("Vandaag"),expired?t("Verlopen"):t("Dag ")+Math.max(0,Math.floor((c.now-c.from)/86400)+1)+t(" van ")+total]]));
  row.append(days,right);
- const checks=element('ul',undefined,'checks');c.checks.forEach(([state,text])=>{const li=element('li');li.append(badge(state),element('span',text));checks.append(li);});
- const names=element('ul',undefined,'names');c.names.forEach(n=>names.append(element('li',n)));
- const caa=data.caa.records===null?t("Niet gemeten"):data.caa.records.length?data.caa.records.join('\n'):t("Geen CAA-record");
+ const checks=element('ul',undefined,'checks');(Array.isArray(c.checks)?c.checks:[]).forEach(([state,text])=>{const li=element('li');li.append(badge(state),element('span',text));checks.append(li);});
+ const names=element('ul',undefined,'names');(Array.isArray(c.names)?c.names:[]).forEach(n=>names.append(element('li',n)));
+ const caa=data.caa&&Array.isArray(data.caa.records)?(data.caa.records===null?t("Niet gemeten"):data.caa.records.length?data.caa.records.join('\n'):t("Geen CAA-record")):t("Niet gemeten");
  const chain=element('ol',undefined,'chain');
- c.chain.forEach(x=>{
+  (Array.isArray(c.chain)?c.chain:[]).forEach(x=>{
   const li=element('li',undefined,x.role===t("Rootcertificaat")?'root':''),text=element('div');
   text.append(element('p',x.role,'role'),element('p',x.name+(x.org&&x.org!==x.name?' · '+x.org:'')),element('p',t("Ondertekend door ")+(x.issuer||'—'),'sub'),element('p',t("Geldig ")+day(x.from)+' – '+day(x.to),'sub'));
   li.append(text,pemButtons(x));chain.append(li);
@@ -318,7 +318,7 @@ function certificateReport(data,c){
   ['DNS CAA',caa,{sub:data.caa.records===null?'':data.caa.records.length?t("Van ")+data.caa.name:t("Elke certificaatautoriteit mag een certificaat uitgeven")}]]),
   element('h3',t("Certificaatketen")),chain);
  if(c.root)box.append(element('p',t("De keten eindigt bij ")+c.root+t(". Die stuurt de server niet mee, omdat browsers hem zelf hebben."),'chain-end'));
- if(data.protocols.length){
+ if(Array.isArray(data.protocols)&&data.protocols.length){
   const list=element('ul',undefined,'protocols');
   data.protocols.forEach(p=>{const li=element('li',undefined,p.state==='fail'?'fail':''),t=element('div');t.append(element('b',p.name),element('span',p.text));li.append(badge(p.state),t);list.append(li);});
   box.append(element('h3',t("Protocollen")),list);
@@ -326,7 +326,7 @@ function certificateReport(data,c){
  return box;
 }
 function tlsReport(data){
- const out=data.failed.map(f=>element('p',f.ip+': '+f.error,'unreached'));
+ const out=(Array.isArray(data.failed)?data.failed:[]).map(f=>element('p',f.ip+': '+f.error,'unreached'));
  if(data.certs.length===1)out.push(certificateReport(data,data.certs[0]));
  if(data.certs.length>1)out.push(...groupTabs(t("IP-adres"),data.certs.map(c=>({...c,label:c.ips.join(t(" en "))})),c=>certificateReport(data,c),0));
  return out;
