@@ -183,6 +183,7 @@ const byId=id=>document.getElementById(id);
 const result=byId('result'),status=byId('status'),target=byId('target'),submit=byId('submit');
 const tabs=[...document.querySelectorAll('[data-type]')];
 let tool='dns',active=null,group=0;
+let ipTarget=pageState.visitorIp || '', webTarget='';
 function element(tag,text,cls){
  const node=document.createElement(tag);
  if(text!==undefined)node.textContent=String(text);
@@ -198,20 +199,26 @@ function tidyTarget(){
 target.addEventListener('change',tidyTarget);
 function updateToolSlug(){const value=target.value.trim();history.replaceState(null,'','#'+tool+(value?'/'+encodeURIComponent(value):''));}
 function select(name,focus){
+ if(name==='ip' && tool!=='ip'){
+  webTarget=target.value;
+  target.value=ipTarget;
+ }else if(name!=='ip' && tool==='ip'){
+  ipTarget=target.value;
+  target.value=webTarget;
+ }
  if(active)active.abort();
  active=null;tool=name;submit.disabled=false;status.textContent='';status.className='';result.hidden=true;
  tabs.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.type===name)));
  const isPage=name==='page';
  byId('label').textContent=isPage?t("Pagina-URL"):name==='ip'?t("IP-adres"):t("Domeinnaam");
  target.placeholder=isPage?'https://example.com/':name==='ip'?'8.8.8.8':'example.com';
- if(name==='ip' && pageState.visitorIp)target.value=pageState.visitorIp;
  tidyTarget();
  submit.textContent=tools[name][0];byId('hint').textContent=tools[name][1];
  updateToolSlug();
  if(focus)target.focus();
 }
 for(const button of tabs)button.addEventListener('click',()=>select(button.dataset.type,true));
-function restoreToolSlug(){const raw=location.hash.replace(/^#/,'');if(!raw)return;const slash=raw.indexOf('/'),name=decodeURIComponent(slash<0?raw:raw.slice(0,slash));if(!tabs.some(b=>b.dataset.type===name))return;select(name,false);if(slash>=0){target.value=decodeURIComponent(raw.slice(slash+1));tidyTarget();}}
+function restoreToolSlug(){const raw=location.hash.replace(/^#/,'');if(!raw)return;const slash=raw.indexOf('/'),name=decodeURIComponent(slash<0?raw:raw.slice(0,slash));if(!tabs.some(b=>b.dataset.type===name))return;select(name,false);if(slash>=0){target.value=decodeURIComponent(raw.slice(slash+1));tidyTarget();updateToolSlug();}}
 if (pageState.tool) select(pageState.tool,false);
 else restoreToolSlug();
 
