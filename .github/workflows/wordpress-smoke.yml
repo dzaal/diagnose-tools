@@ -1,0 +1,60 @@
+name: WordPress smoke test
+on:
+  push:
+    branches: [wordpress-plugin]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint plugin
+        run: find . -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Boot WordPress and verify diagnostics access
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_password=$(openssl rand -hex 24)
+          admin_password=$(openssl rand -hex 24)
+          docker network create diagnostics-test
+          docker run -d --name db --network diagnostics-test \
+            -e MARIADB_RANDOM_ROOT_PASSWORD=1 -e MARIADB_DATABASE=wordpress \
+            -e MARIADB_USER=wordpress -e MARIADB_PASSWORD="$db_password" mariadb:11
+          docker run -d --name wp --network diagnostics-test -p 127.0.0.1:8080:80 \
+            -e WORDPRESS_DB_HOST=db -e WORDPRESS_DB_USER=wordpress \
+            -e WORDPRESS_DB_PASSWORD="$db_password" -e WORDPRESS_DB_NAME=wordpress \
+            -v "$PWD:/var/www/html/wp-content/plugins/microscience-diagnostics:ro" wordpress:php8.3-apache
+          base=http://localhost:8080
+          endpoint="$base/?microscience_diagnostics=1"
+          for attempt in {1..60}; do
+            if curl -fsS "$base/wp-admin/install.php" | grep -q "Information needed"; then break; fi
+            sleep 2
+          done
+          curl -fsS "$base/wp-admin/install.php?step=2" \
+            --data-urlencode "weblog_title=Diagnostics test" --data "user_name=admin" \
+            --data-urlencode "admin_password=$admin_password" --data-urlencode "admin_password2=$admin_password" \
+            --data "admin_email=admin@example.test&blog_public=0" > "$RUNNER_TEMP/installed.html"
+          curl -fsS --cookie-jar "$RUNNER_TEMP/cookies" "$base/wp-login.php" > /dev/null
+          curl -fsS --cookie "$RUNNER_TEMP/cookies" --cookie-jar "$RUNNER_TEMP/cookies" \
+            --data-urlencode "log=admin" --data-urlencode "pwd=$admin_password" \
+            --data-urlencode "redirect_to=$base/wp-admin/" --data "testcookie=1" "$base/wp-login.php" > /dev/null
+          wp_admin() { curl -fsS --cookie "$RUNNER_TEMP/cookies" "$@"; }
+          wp_admin "$base/wp-admin/plugins.php" > "$RUNNER_TEMP/plugins.html"
+          activation=$(python3 -c 'import html,re,sys; print(html.unescape(re.search(r"""href="([^"]*action=activate[^"]*microscience-diagnostics[^"]*)""",open(sys.argv[1]).read()).group(1)))' "$RUNNER_TEMP/plugins.html")
+          wp_admin "$base/wp-admin/$activation" > /dev/null
+          test "$(curl -s -o /dev/null -w "%{http_code}" "$endpoint")" = 403
+          wp_admin "$endpoint" > "$RUNNER_TEMP/console.html"
+          for tool in dns whois tls dmarc smtp page ip; do grep -q "data-type=\"$tool\"" "$RUNNER_TEMP/console.html"; done
+          wp_admin "$endpoint&lang=nl" > "$RUNNER_TEMP/nl.html"
+          grep -q '<html lang="nl">' "$RUNNER_TEMP/nl.html"
+          test "$(curl -s --cookie "$RUNNER_TEMP/cookies" -o /dev/null -w "%{http_code}" \
+            -H 'Content-Type: application/json' --data '{"tool":"dns","target":"!"}' "$endpoint")" = 422
+          wp_admin "$base/wp-admin/tools.php?page=microscience_diagnostics" > "$RUNNER_TEMP/tools.html"
+          nonce=$(python3 -c 'import re,sys; print(re.search(r"""name="_wpnonce" value="([^"]+)""",open(sys.argv[1]).read()).group(1))' "$RUNNER_TEMP/tools.html")
+          wp_admin "$base/wp-admin/options.php" --data "option_page=microscience_diagnostics&action=update&microscience_diagnostics_public=1&_wpnonce=$nonce" > /dev/null
+          curl -fsS "$endpoint" > "$RUNNER_TEMP/public.html"
+          grep -q 'data-type="dns"' "$RUNNER_TEMP/public.html"
+          test "$(curl -s -o /dev/null -w "%{http_code}" "$endpoint&report_route=invalid")" = 404
