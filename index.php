@@ -146,12 +146,12 @@ header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom
 <div class="surface">
 <nav class="tabs" aria-label="<?= $label('Diagnosetools') ?>">
 <button type="button" data-type="dns" aria-pressed="true">DNS</button>
-<button type="button" data-type="ip" aria-pressed="false">IP Lookup</button>
 <button type="button" data-type="whois" aria-pressed="false">WHOIS</button>
 <button type="button" data-type="tls" aria-pressed="false">SSL/TLS</button>
 <button type="button" data-type="dmarc" aria-pressed="false">DMARC</button>
 <button type="button" data-type="smtp" aria-pressed="false">SMTP</button>
 <button type="button" data-type="page" aria-pressed="false"><?= $label('Paginatest') ?></button>
+<button type="button" data-type="ip" aria-pressed="false">IP Lookup</button>
 </nav>
 <form id="check">
 <label for="target" id="label"><?= $label('Domeinnaam') ?></label>
