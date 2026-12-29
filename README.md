@@ -44,7 +44,7 @@ The full shortcode also accepts a tool attribute, for example `[microscience_dia
 - Requires PHP 8.2 or newer with cURL, DOM, OpenSSL and zlib. Intl adds support for internationalised domain names.
 - Probes use outbound DNS and network connections to public services. DNS uses Cloudflare and Google. IP Lookup uses IPinfo and optionally ipapi.is. The interactive location map uses OpenStreetMap.
 - On Linux, supported Chromium installations enable the browser-based page test. JavaScript runs only for sites hosted on the same server. Other setups use the PHP page and resource checks.
-- For optional ipapi.is enrichment, enter the key under **Tools → Microscience Diagnostics → IP Lookup**. The saved key is used server-side and is never displayed. Hosts can also supply `MICROSCIENCE_IPAPI_DIR` with a private `config.json` containing `key` and `daily_limit`. The WordPress setting takes precedence over that file.
+- For optional ipapi.is enrichment, [create an ipapi.is account](https://ipapi.is/app/signup), copy a lookup-only key from the [dashboard](https://ipapi.is/app/), and enter it under **Tools → Microscience Diagnostics → IP Lookup**. The key adds network details and VPN, proxy, Tor, hosting and abuse indicators to the basic lookup. The saved key is used server-side and is never displayed. Hosts can also supply `MICROSCIENCE_IPAPI_DIR` with a private `config.json` containing `key` and `daily_limit`. The WordPress setting takes precedence over that file.
 - Exclude URLs with the `microscience_diagnostics` query parameter from any server or CDN page cache.
 
 The WordPress package is maintained on this branch. The [standalone PHP edition](https://github.com/dzaal/diagnose-tools/tree/main) is on `main`.

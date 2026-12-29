@@ -74,6 +74,9 @@ jobs:
           test "$(curl -s --cookie "$RUNNER_TEMP/cookies" -o /dev/null -w "%{http_code}" \
             -H 'Content-Type: application/json' --data '{"tool":"dns","target":"!"}' "$endpoint")" = 422
           wp_admin "$base/wp-admin/tools.php?page=microscience_diagnostics" > "$RUNNER_TEMP/tools.html"
+          grep -q 'Basic IP Lookup works without a key' "$RUNNER_TEMP/tools.html"
+          grep -q 'href="https://ipapi.is/app/signup"' "$RUNNER_TEMP/tools.html"
+          grep -q 'href="https://ipapi.is/app/"' "$RUNNER_TEMP/tools.html"
           nonce=$(python3 -c 'import re,sys; print(re.search(r"""name="_wpnonce" value="([^"]+)""",open(sys.argv[1]).read()).group(1))' "$RUNNER_TEMP/tools.html")
           wp_admin "$base/wp-admin/options.php" --data "option_page=microscience_diagnostics&action=update&microscience_diagnostics_public=1&_wpnonce=$nonce" > /dev/null
           curl -fsS "$endpoint" > "$RUNNER_TEMP/public.html"

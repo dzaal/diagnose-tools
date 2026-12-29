@@ -3,7 +3,7 @@
  * Plugin Name: Microscience Diagnostics
  * Plugin URI: https://github.com/dzaal/diagnose-tools/tree/wordpress-plugin
  * Description: DNS, IP lookup, WHOIS, SSL/TLS, DMARC, SMTP and page diagnostics from your WordPress server.
- * Version: 1.1.3
+ * Version: 1.1.4
  * Requires PHP: 8.2
  * Author: Microscience
  * Author URI: https://microscience.nl/
@@ -14,7 +14,7 @@ defined('ABSPATH') || exit;
 
 final class Microscience_Diagnostics_Plugin
 {
-    private const VERSION = '1.1.3';
+    private const VERSION = '1.1.4';
     private const KEY_OPTION = 'microscience_diagnostics_ipapi_key';
     private const KEY_ACTION = 'microscience_diagnostics_save_ipapi';
     private const TEMPLATE = 'microscience-diagnostics-blank.php';
@@ -122,12 +122,16 @@ final class Microscience_Diagnostics_Plugin
             <?php wp_nonce_field(self::KEY_ACTION); ?>
             <label for="microscience-ipapi-key"><?php esc_html_e('ipapi.is API key', 'microscience-diagnostics'); ?></label>
             <input type="password" id="microscience-ipapi-key" name="ipapi_key" class="regular-text" autocomplete="new-password" maxlength="256" aria-describedby="microscience-ipapi-description">
-            <p id="microscience-ipapi-description"><?php
-                echo esc_html($configured
-                    ? __('A WordPress key is saved. Leave the field blank to keep it.', 'microscience-diagnostics')
-                    : __('Enter a key to enable additional network and VPN, proxy and Tor details.', 'microscience-diagnostics'));
+            <p id="microscience-ipapi-description"><?php esc_html_e('Basic IP Lookup works without a key. An ipapi.is key adds network details and signals for hosting providers, VPNs, proxies, Tor and reported abuse.', 'microscience-diagnostics'); ?></p>
+            <p><?php
+                printf(
+                    esc_html__('%1$s or %2$s. Copy a lookup-only API key from the dashboard and paste it here.', 'microscience-diagnostics'),
+                    '<a href="https://ipapi.is/app/signup">' . esc_html__('Create an ipapi.is account', 'microscience-diagnostics') . '</a>',
+                    '<a href="https://ipapi.is/app/">' . esc_html__('open the ipapi.is dashboard', 'microscience-diagnostics') . '</a>'
+                );
             ?></p>
             <?php if ($configured) : ?>
+                <p><?php esc_html_e('A WordPress key is saved. Leave the field blank to keep it.', 'microscience-diagnostics'); ?></p>
                 <p><label><input type="checkbox" name="remove_ipapi_key" value="1"> <?php esc_html_e('Remove the saved key', 'microscience-diagnostics'); ?></label></p>
             <?php endif; ?>
             <?php submit_button(__('Save IP Lookup key', 'microscience-diagnostics'), 'secondary', 'submit', false); ?>
