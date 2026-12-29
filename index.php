@@ -449,7 +449,7 @@ function render(data){
  if(data.draft||data.shared)result.append(shareControls(data));
  else if('draft' in data)result.append(element('p',t("Delen is tijdelijk niet beschikbaar voor deze meting."),'hint'));
  if(data.requests)result.append(pageReport(data));
- else if(data.certs)result.append(tlsReport(data));
+ else if(data.certs)result.append(...tlsReport(data));
  else if(data.groups)result.append(...groupTabs('Resolver',data.groups,g=>resultTable(data.columns,g.rows),group,n=>{group=n;}));
  else result.append(resultTable(data.columns,data.rows));
  if(data.title==='IP Lookup' && Array.isArray(data.rows)){
