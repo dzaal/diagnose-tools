@@ -193,6 +193,7 @@ function tidyTarget(){
  if(value.includes('://')){try{target.value=new URL(value).hostname;}catch{}}
 }
 target.addEventListener('change',tidyTarget);
+function updateToolSlug(){const value=target.value.trim();history.replaceState(null,'','#'+tool+(value?'/'+encodeURIComponent(value):''));}
 function select(name,focus){
  if(active)active.abort();
  active=null;tool=name;submit.disabled=false;status.textContent='';status.className='';result.hidden=true;
@@ -203,9 +204,12 @@ function select(name,focus){
  if(name==='ip' && pageState.visitorIp)target.value=pageState.visitorIp;
  tidyTarget();
  submit.textContent=tools[name][0];byId('hint').textContent=tools[name][1];
+ updateToolSlug();
  if(focus)target.focus();
 }
 for(const button of tabs)button.addEventListener('click',()=>select(button.dataset.type,true));
+function restoreToolSlug(){const raw=location.hash.replace(/^#/,'');if(!raw)return;const slash=raw.indexOf('/'),name=decodeURIComponent(slash<0?raw:raw.slice(0,slash));if(!tabs.some(b=>b.dataset.type===name))return;select(name,false);if(slash>=0){target.value=decodeURIComponent(raw.slice(slash+1));tidyTarget();}}
+restoreToolSlug();
 
 function dnsRecordList(records){
  const list=element('div',undefined,'dns-records');
@@ -470,7 +474,7 @@ function render(data){
  result.hidden=false;
 }
 byId('check').addEventListener('submit',async e=>{
- e.preventDefault();tidyTarget();
+ e.preventDefault();tidyTarget();updateToolSlug();
  if(active)active.abort();
  const task=new AbortController();active=task;submit.disabled=true;
  status.className='';status.textContent=tool==='page'?'De pagina wordt geladen in een browser. Dit duurt meestal 3 tot 20 seconden…':t("Meting loopt…");result.hidden=true;
