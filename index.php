@@ -101,7 +101,7 @@ if ($route && $route['id'] !== '') {
     }
 }
 $nonce=base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data: https://microscience.nl; frame-src https://www.openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data: https://microscience.nl; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!doctype html>
@@ -133,7 +133,7 @@ header('Content-Type: text/html; charset=utf-8');
 .share-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0}.share-row button{border:1px solid var(--blue);border-radius:8px;background:var(--sheet);color:var(--blue);padding:7px 12px;font:inherit;font-weight:650;cursor:pointer}.share-row button:disabled{opacity:.6;cursor:wait}.share-row input{width:min(100%,36rem);padding:7px 9px;font-size:.85rem}.share-row p{margin:0}.share-row .hint{font-size:.84rem}.measured{font-size:.84rem;color:var(--muted);margin:7px 0 0}
 .top-links{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px}
 /* Microscience visual layer */
-.ip-map{margin-top:18px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--light)}.ip-map h3{margin:0;padding:12px 16px;background:#eaf0f8;font-size:1rem}.ip-map iframe{display:block;width:100%;height:330px;border:0}.ip-map p{margin:0;padding:9px 16px;color:var(--muted);font-size:.84rem}
+.ip-map{margin-top:18px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--light)}.ip-map>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#eaf0f8}.ip-map h3{margin:0;font-size:1rem}.ip-map a{font-size:.84rem;font-weight:650}.ip-map iframe{display:block;width:100%;height:330px;border:0}.ip-map p{margin:0;padding:9px 16px;color:var(--muted);font-size:.84rem}
 body{background:radial-gradient(circle at 8% 8%,#d6f1ea 0 12%,transparent 30%),radial-gradient(circle at 94% 18%,#e4dcff 0 8%,transparent 28%),var(--paper)}
 header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom-color:#c9dce0}.top{min-height:82px}.brand img{width:174px;height:auto;display:block}.source{padding:7px 10px;border-radius:999px;background:#eef5ff}.source:hover{background:#dff4ef}.surface{border-radius:22px;border-color:#c9dce0;box-shadow:0 18px 50px #10243f18}.tabs{background:linear-gradient(90deg,#eef8f7,#f5f0ff)}.tabs button[aria-pressed=true]{color:var(--teal);border-bottom-color:var(--teal)}.submit{background:linear-gradient(135deg,#1749a8,#16867f);border:0;box-shadow:0 8px 18px #16867f35}
 </style>
@@ -452,7 +452,7 @@ function render(data){
  if(data.title==='IP Lookup' && Array.isArray(data.rows)){
   const coordinate=data.rows.find(row=>Array.isArray(row)&&row[0]==='Coördinaten'&&typeof row[1]==='string')?.[1]||'';
   const match=coordinate.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
-  if(match){const lat=Number(match[1]),lon=Number(match[2]),d=.08;const map=element('section',undefined,'ip-map');map.append(element('h3',t('Geschatte locatie')));const frame=document.createElement('iframe');frame.title=t('Kaart van de geschatte IP-locatie');frame.loading='lazy';frame.src='https://www.openstreetmap.org/export/embed.html?bbox='+encodeURIComponent((lon-d)+','+(lat-d)+','+(lon+d)+','+(lat+d))+'&layer=mapnik&marker='+encodeURIComponent(lat+','+lon);map.append(frame,element('p',t('Locatie is benaderend en gebaseerd op het IP-netwerk. Bekijk de kaart op OpenStreetMap.')));result.append(map);}
+  if(match){const lat=Number(match[1]),lon=Number(match[2]),d=.08;const map=element('section',undefined,'ip-map'),head=element('div');head.append(element('h3',t('Geschatte locatie')));const open=element('a',t('Open grotere kaart'));open.href='https://www.openstreetmap.org/?mlat='+encodeURIComponent(lat)+'&mlon='+encodeURIComponent(lon)+'#map=11/'+encodeURIComponent(lat)+'/'+encodeURIComponent(lon);open.target='_blank';open.rel='noopener noreferrer';head.append(open);map.append(head);const frame=document.createElement('iframe');frame.title=t('Kaart van de geschatte IP-locatie');frame.loading='eager';frame.src='https://www.openstreetmap.org/export/embed.html?bbox='+encodeURIComponent((lon-d)+','+(lat-d)+','+(lon+d)+','+(lat+d))+'&layer=mapnik&marker='+encodeURIComponent(lat+','+lon);map.append(frame,element('p',t('Locatie is benaderend en gebaseerd op het IP-netwerk. Kaart: OpenStreetMap.')));result.append(map);}
  }
  if(data.links){
   const sources=element('div',undefined,'share-row');
