@@ -80,10 +80,16 @@ jobs:
               if (is_wp_error($id)) exit(1);
               echo $id;
           ')
+          docker exec -u www-data wp mkdir -p /var/www/html/wp-content/mu-plugins
+          docker exec -i -u www-data wp sh -c 'cat > /var/www/html/wp-content/mu-plugins/test-footer-menu.php' <<'PHP'
+          <?php
+          function flatsome_mobile_menu() { echo '<nav id="diagnostics-test-mobile-menu"></nav>'; }
+          add_action('wp_footer', 'flatsome_mobile_menu', 7);
+          PHP
           curl -fsS "$base/?page_id=$page_id" > "$RUNNER_TEMP/blank.html"
           grep -q 'microscience-diagnostics-content' "$RUNNER_TEMP/blank.html"
           grep -q 'diagnostics_tool=ip' "$RUNNER_TEMP/blank.html"
-          if grep -Eq '<header[ >]|<h1[ >]' "$RUNNER_TEMP/blank.html"; then exit 1; fi
+          if grep -Eq '<header[ >]|<h1[ >]|diagnostics-test-mobile-menu' "$RUNNER_TEMP/blank.html"; then exit 1; fi
           key_nonce=$(python3 -c 'import re,sys; print(re.search(r"""name="action" value="microscience_diagnostics_save_ipapi">\s*<input[^>]*name="_wpnonce" value="([^"]+)""",open(sys.argv[1]).read()).group(1))' "$RUNNER_TEMP/tools.html")
           test_key=$(openssl rand -hex 24)
           wp_admin "$base/wp-admin/admin-post.php" --data "action=microscience_diagnostics_save_ipapi&ipapi_key=$test_key&_wpnonce=$key_nonce" > /dev/null

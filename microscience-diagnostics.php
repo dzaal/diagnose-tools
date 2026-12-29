@@ -3,7 +3,7 @@
  * Plugin Name: Microscience Diagnostics
  * Plugin URI: https://github.com/dzaal/diagnose-tools/tree/wordpress-plugin
  * Description: DNS, IP lookup, WHOIS, SSL/TLS, DMARC, SMTP and page diagnostics from your WordPress server.
- * Version: 1.1.0
+ * Version: 1.1.1
  * Requires PHP: 8.2
  * Author: Microscience
  * Author URI: https://microscience.nl/
@@ -14,7 +14,7 @@ defined('ABSPATH') || exit;
 
 final class Microscience_Diagnostics_Plugin
 {
-    private const VERSION = '1.1.0';
+    private const VERSION = '1.1.1';
     private const KEY_OPTION = 'microscience_diagnostics_ipapi_key';
     private const KEY_ACTION = 'microscience_diagnostics_save_ipapi';
     private const TEMPLATE = 'microscience-diagnostics-blank.php';

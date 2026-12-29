@@ -2,6 +2,9 @@
 declare(strict_types=1);
 
 defined('ABSPATH') || exit;
+
+// Flatsome registers its mobile overlay in the footer even without a theme header.
+remove_action('wp_footer', 'flatsome_mobile_menu', 7);
 ?>
 <!doctype html>
 <html <?php language_attributes(); ?>>
