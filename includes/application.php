@@ -10,7 +10,6 @@ use Throwable;
 defined('ABSPATH') || exit;
 
 require __DIR__.'/Diagnostics.php';
-require __DIR__.'/Reports.php';
 require __DIR__.'/Language.php';
 
 $language=Language::choose($_GET,$_COOKIE);
@@ -59,12 +58,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
             throw new InvalidArgumentException('Gebruik het diagnoseformulier.');
         }
         $input=json_decode(file_get_contents('php://input',false,null,0,4096),true);
-        if (is_array($input) && ($input['action'] ?? '')==='share') {
-            $link = is_string($input['draft'] ?? null) ? (new Reports($diagnosticsSite))->publish($input['draft']) : null;
-            if (!$link) { http_response_code(404); throw new RuntimeException('Deze meting kan niet meer worden gedeeld. Voer de meting opnieuw uit.'); }
-            echo json_encode(['ok'=>true,'path'=>add_query_arg('report_route',rawurlencode($link),$diagnosticsEndpoint)],JSON_THROW_ON_ERROR);
-            exit;
-        }
         if (!is_array($input) || !is_string($input['target']??null) || !is_string($input['tool']??null)) throw new InvalidArgumentException('Vul een domeinnaam of URL in.');
         if (!in_array($input['tool'],['dns','tls','dmarc','smtp','page','whois','ip'],true)) throw new InvalidArgumentException('Kies een diagnosetool.');
         $target=match($input['tool']) {
@@ -78,8 +71,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
         $result=match($input['tool']){
             'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'ip'=>$d->ipLookup($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target,workFolder($diagnosticsSite))
         };
-        $draft=(new Reports($diagnosticsSite))->draft($input['tool'],$target,$result);
-        echo json_encode(Language::report(['ok'=>true,'target'=>$target,'draft'=>$draft,'measured'=>time()]+$result,$language),JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
+        echo json_encode(Language::report(['ok'=>true,'target'=>$target]+$result,$language),JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
     } catch (InvalidArgumentException|RuntimeException $e) {
         if (http_response_code()===200 || http_response_code()===false) http_response_code(422);
         echo json_encode(['error'=>Language::text($e->getMessage(),$language)],JSON_INVALID_UTF8_SUBSTITUTE);
@@ -90,31 +82,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
     exit;
 }
 if (($_SERVER['REQUEST_METHOD']??'GET')!=='GET' && ($_SERVER['REQUEST_METHOD']??'')!=='HEAD') { http_response_code(405); exit; }
-$requestedRoute = $_GET['report_route'] ?? null;
-$routedPath = is_string($requestedRoute) && strlen($requestedRoute) <= 300 ? $requestedRoute : null;
-$route = $routedPath !== null ? Reports::route($routedPath) : null;
+if (isset($_GET['report_route'])) {
+    http_response_code(410);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo Language::text('Gedeelde rapporten zijn verwijderd.', $language);
+    exit;
+}
 $languageUrl = add_query_arg('lang',$language === 'en' ? 'nl' : 'en',$diagnosticsEndpoint);
 if ($diagnosticsTool !== '') {
     $languageUrl = add_query_arg('diagnostics_tool', $diagnosticsTool, $languageUrl);
 }
-if ($route) {
-    $languageUrl = add_query_arg('report_route',rawurlencode($routedPath),$languageUrl);
-}
 $visitorIp = filter_var((string)($_SERVER['REMOTE_ADDR'] ?? ''), FILTER_VALIDATE_IP) ?: '';
-$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>$diagnosticsEndpoint, 'route'=>$route, 'tool'=>$diagnosticsTool, 'report'=>null, 'visitorIp'=>$visitorIp];
-if (!$route && $requestedRoute !== null) {
-    http_response_code(404);
-    $pageState['error']=Language::text('Ongeldige deellink.',$language);
-}
-if ($route && $route['id'] !== '') {
-    $saved=(new Reports($diagnosticsSite))->load($route);
-    if ($saved) {
-        $pageState['report']=Language::report(['target'=>$saved['target'],'measured'=>$saved['measured'],'shared'=>true]+$saved['report'],$language);
-    } else {
-        http_response_code(404);
-        $pageState['error']=Language::text('Dit gedeelde rapport is verlopen of niet beschikbaar.',$language);
-    }
-}
+$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>$diagnosticsEndpoint, 'tool'=>$diagnosticsTool, 'visitorIp'=>$visitorIp];
 $nonce=base64_encode(random_bytes(18));
 header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data:; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
 header('Content-Type: text/html; charset=utf-8');
@@ -127,7 +106,7 @@ header('Content-Type: text/html; charset=utf-8');
 <title><?= $label('Diagnosetools') ?> · Microscience</title>
 <style nonce="<?= $nonce ?>">
 :root{color-scheme:light;--paper:#edf5f5;--sheet:#fff;--ink:#10243f;--muted:#52647c;--line:#d5dfec;--blue:#1749a8;--teal:#16867f;--light:#e9f1ff;--green:#006646;--red:#a0222c;--orange:#875101}
-*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:var(--blue)}.shell{width:min(1160px,100% - 48px);margin:auto}header{border-bottom:1px solid var(--line);background:var(--sheet)}.top{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{display:flex;align-items:center;gap:12px;font-weight:720;letter-spacing:-.03em}.mark{width:26px;height:26px;border:2px solid var(--blue);border-radius:8px;display:grid;place-items:center}.mark:after{content:"";width:10px;height:10px;background:var(--blue);border-radius:4px;box-shadow:4px 4px 0 #c0d2f6}.source{font-size:.875rem;text-decoration:none}.source:hover{text-decoration:underline}main{padding:60px 0 64px}h1{font-size:clamp(2.5rem,5vw,4.6rem);line-height:1;letter-spacing:-.065em;margin:0 0 12px}h2{font-size:1.55rem;letter-spacing:-.035em;margin:0}.lead{color:var(--muted);max-width:60ch;margin:0 0 36px}.surface{background:var(--sheet);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 34px #142b5710;overflow:hidden}.tabs{display:flex;flex-wrap:wrap;gap:0;padding:0 22px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:var(--muted);padding:16px 15px 13px;font:inherit;font-weight:650;cursor:pointer}.tabs button[aria-pressed=true]{border-bottom-color:var(--blue);color:var(--blue)}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offset:3px}.subtabs{display:flex;flex-wrap:wrap;margin-top:14px;border-bottom:1px solid var(--line)}.subtabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:var(--muted);padding:10px 15px 8px;font:inherit;font-weight:650;cursor:pointer}.subtabs button[aria-selected=true]{border-bottom-color:var(--blue);color:var(--blue)}form{padding:24px}.form-line{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start}label{display:block;font-weight:650;margin-bottom:8px}input{width:100%;min-width:0;padding:13px 15px;border:1px solid #aebed4;border-radius:8px;background:#fcfdff;color:var(--ink);font:inherit}.submit{background:var(--blue);color:#fff;border:1px solid var(--blue);border-radius:8px;padding:13px 20px;font:inherit;font-weight:700;cursor:pointer}.submit:disabled{opacity:.62;cursor:wait}.hint{color:var(--muted);font-size:.91rem;margin:10px 0 0}#status{min-height:1.5em;margin:20px 0 0;color:var(--muted)}#status.error{color:var(--red)}#result{margin-top:24px}.result-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}.target{font-size:.9rem;overflow-wrap:anywhere;color:var(--muted);font-family:ui-monospace,Consolas,monospace}.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--sheet);margin:14px 0}.table-wrap table{border-collapse:collapse;width:100%;font-size:.88rem}.table-wrap th{color:#314861;background:#eaf0f8}.table-wrap th,.table-wrap td{text-align:left;padding:10px 13px;border-bottom:1px solid var(--line);vertical-align:top}.table-wrap td{white-space:pre-wrap;overflow-wrap:anywhere;min-width:95px}.table-wrap td:last-child{min-width:200px}.report{margin:14px 0}.report-top{padding:18px 22px;background:#eaf0f8;border-bottom:1px solid var(--line)}.report-top p{margin:0}.report-top .verdict{font-size:1.2rem;font-weight:650;overflow-wrap:anywhere}.report-top .meta{color:var(--muted);font-size:.86rem;overflow-wrap:anywhere}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:var(--blue)}.shell{width:min(1160px,100% - 48px);margin:auto}header{border-bottom:1px solid var(--line);background:var(--sheet)}.top{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{display:flex;align-items:center;gap:12px;font-weight:720;letter-spacing:-.03em}.mark{width:26px;height:26px;border:2px solid var(--blue);border-radius:8px;display:grid;place-items:center}.mark:after{content:"";width:10px;height:10px;background:var(--blue);border-radius:4px;box-shadow:4px 4px 0 #c0d2f6}.source{font-size:.875rem;text-decoration:none}.source:hover{text-decoration:underline}main{padding:60px 0 64px}h1{font-size:clamp(2.5rem,5vw,4.6rem);line-height:1;letter-spacing:-.065em;margin:0 0 12px}h2{font-size:1.55rem;letter-spacing:-.035em;margin:0}.lead{color:var(--muted);max-width:60ch;margin:0 0 36px}.surface{background:var(--sheet);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 34px #142b5710;overflow:hidden}.tabs{display:flex;flex-wrap:wrap;gap:0;padding:0 22px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:var(--muted);padding:16px 15px 13px;font:inherit;font-weight:650;cursor:pointer}.tabs button[aria-pressed=true]{border-bottom-color:var(--blue);color:var(--blue)}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offset:3px}.subtabs{display:flex;flex-wrap:wrap;margin-top:14px;border-bottom:1px solid var(--line)}.subtabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:var(--muted);padding:10px 15px 8px;font:inherit;font-weight:650;cursor:pointer}.subtabs button[aria-selected=true]{border-bottom-color:var(--blue);color:var(--blue)}form{padding:24px}.form-line{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start}label{display:block;font-weight:650;margin-bottom:8px}input{width:100%;min-width:0;padding:13px 15px;border:1px solid #aebed4;border-radius:8px;background:#fcfdff;color:var(--ink);font:inherit}.submit{background:var(--blue);color:#fff;border:1px solid var(--blue);border-radius:8px;padding:13px 20px;font:inherit;font-weight:700;cursor:pointer}.submit:disabled{opacity:.62;cursor:wait}.hint{color:var(--muted);font-size:.91rem;margin:10px 0 0}#status{min-height:1.5em;margin:20px 0 0;color:var(--muted)}#status.error{color:var(--red)}#result{margin-top:24px}.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--sheet);margin:14px 0}.table-wrap table{border-collapse:collapse;width:100%;font-size:.88rem}.table-wrap th{color:#314861;background:#eaf0f8}.table-wrap th,.table-wrap td{text-align:left;padding:10px 13px;border-bottom:1px solid var(--line);vertical-align:top}.table-wrap td{white-space:pre-wrap;overflow-wrap:anywhere;min-width:95px}.table-wrap td:last-child{min-width:200px}.report{margin:14px 0}.report-top{padding:18px 22px;background:#eaf0f8;border-bottom:1px solid var(--line)}.report-top p{margin:0}.report-top .verdict{font-size:1.2rem;font-weight:650;overflow-wrap:anywhere}.report-top .meta{color:var(--muted);font-size:.86rem;overflow-wrap:anywhere}
 .expiry{display:grid;grid-template-columns:auto 1fr;gap:22px;padding:22px}.days{min-width:112px;padding:12px 14px;border:1px solid #bfe0d2;border-radius:10px;background:#e9f7f1;color:var(--green);text-align:center;align-self:start}.days b{display:block;font-size:2.7rem;line-height:1.05;letter-spacing:-.05em}.days span{font-size:.78rem;font-weight:650}.days.warn{border-color:#ecd3a4;background:#fff6e4;color:var(--orange)}.days.fail{border-color:#ecc3c6;background:#fdeff0;color:var(--red)}
 .until{margin:0 0 12px;font-weight:650}.until small{font-weight:400;font-size:.86rem;color:var(--muted)}.life{position:relative;height:9px;border-radius:5px;background:var(--light);overflow:hidden}.life i{position:absolute;inset:0 auto 0 0;background:var(--blue)}.life u{position:absolute;inset:0 0 0 auto;background:repeating-linear-gradient(135deg,#f0c36a 0 5px,#fbe7bf 5px 10px)}.life-key{margin:5px 0 12px;text-align:right;font-size:.78rem;color:var(--muted)}
 .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:0}.facts div{border:1px solid var(--line);border-radius:8px;padding:8px 12px}.report dt{font-size:.8rem;color:var(--muted)}.report dd{margin:0;font-weight:650;overflow-wrap:anywhere;white-space:pre-line}.report dd.code{font-family:ui-monospace,Consolas,monospace;font-size:.84rem;font-weight:400}
@@ -145,7 +124,9 @@ header('Content-Type: text/html; charset=utf-8');
 @media(max-width:820px){.axis{display:block}.intro{grid-template-columns:1fr}.req summary{grid-template-columns:3em minmax(0,1fr) 62px 60px}.req-type{display:none}.req svg{grid-column:1/-1;order:9}.req-facts{grid-template-columns:1fr 1fr;padding-left:0}}
 @media(max-width:620px){.intro,.split,.files{padding:16px}.advice{padding:4px 16px}.split,.file-tools{grid-template-columns:1fr}.no-shot .tiles{grid-template-columns:1fr 1fr}.point ul{padding-left:18px}.point-head,.point summary{grid-template-columns:auto 2em 1fr}.point summary:after{grid-column:3}.expiry{grid-template-columns:1fr;padding:16px}.days{justify-self:start}.facts,.details,.protocols{grid-template-columns:1fr}.report-top,.report h3,.details,.chain,.protocols{padding-inline:16px}.checks{padding:0 16px 16px}.chain-end{padding-inline:16px}.chain li{grid-template-columns:1fr}.shell{width:calc(100% - 26px)}main{padding-top:36px}.tabs{padding:0 8px}.tabs button{padding:12px 9px 9px;font-size:.86rem}form{padding:16px}.form-line{grid-template-columns:1fr}.submit{justify-self:start}}
 .dns-records{display:grid;gap:8px;white-space:normal}.dns-record{display:grid;grid-template-columns:12ch minmax(0,1fr);gap:10px;align-items:start}.dns-record+.dns-record{padding-top:8px;border-top:1px solid var(--line)}.dns-ttl{display:block;width:12ch;white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--muted)}.dns-data{min-width:0}.dns-owner,.dns-value{display:block;overflow-wrap:anywhere;white-space:pre-wrap}.dns-owner{color:var(--muted);font-size:.77rem}.dns-value{font-family:ui-monospace,Consolas,monospace}.dns-spf{margin-top:5px;font-size:.81rem}.dns-spf ul{margin:3px 0 0;padding-left:17px}
-.share-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0}.share-row button{border:1px solid var(--blue);border-radius:8px;background:var(--sheet);color:var(--blue);padding:7px 12px;font:inherit;font-weight:650;cursor:pointer}.share-row button:disabled{opacity:.6;cursor:wait}.share-row input{width:min(100%,36rem);padding:7px 9px;font-size:.85rem}.share-row p{margin:0}.share-row .hint{font-size:.84rem}.measured{font-size:.84rem;color:var(--muted);margin:7px 0 0}
+.source-links{display:flex;flex-wrap:wrap;gap:8px 14px;margin:12px 0}
+.redirects{list-style:none;margin:0;padding:12px 22px;display:grid;gap:8px;background:#eef5ff;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.redirects strong{color:var(--blue)}
 .top-links{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px}
 /* Microscience visual layer */
 .ip-map{margin-top:18px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--light)}.ip-map>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#eaf0f8}.ip-map h3{margin:0;font-size:1rem}.ip-map a{font-size:.84rem;font-weight:650}.ip-map iframe{display:block;width:50%;height:330px;margin-left:auto;border:0}.ip-map p{margin:0;padding:9px 16px;color:var(--muted);font-size:.84rem;text-align:right}@media(max-width:820px){.ip-map iframe{width:100%}.ip-map p{text-align:left}}
@@ -182,7 +163,7 @@ html,body{background:transparent}
 </form>
 </div>
 <p id="status" role="status" aria-live="polite"></p>
-<section id="result" aria-labelledby="report-title" hidden></section>
+<section id="result" aria-label="<?= $label('Meetresultaten') ?>" hidden></section>
 </main>
 <script nonce="<?= $nonce ?>">
 'use strict';
@@ -418,7 +399,19 @@ function fileRequests(list,load){
  box.append(tools,legend,axis,rows,more);draw();return box;
 }
 function pageReport(data){
- const box=element('div',undefined,'surface report'),top=element('div',undefined,'report-top'),verdict=element('p',undefined,'verdict');
+ const box=element('div',undefined,'surface report');
+ if(data.redirects?.length){
+  const chain=element('ol',undefined,'redirects');
+  chain.setAttribute('aria-label',t("Doorverwijzingen"));
+  for(const hop of data.redirects){
+   const line=element('li'),destination=element('span',hop.host+(hop.ip?' ('+hop.ip+')':''));
+   destination.title=hop.url;
+   line.append(element('strong',t("Doorverwijzing")+' '+hop.status),document.createTextNode(' → '),destination);
+   chain.append(line);
+  }
+  box.append(chain);
+ }
+ const top=element('div',undefined,'report-top'),verdict=element('p',undefined,'verdict');
  verdict.append(data.load===null?'De pagina was niet op tijd klaar':'Geladen in '+time(data.load));
  top.append(verdict,element('p',data.final+' · antwoord '+(data.status||'—'),'meta'));box.append(top);
  const intro=element('div',undefined,'intro'+(data.shot?'':' no-shot')),count=data.requests.length;
@@ -445,37 +438,8 @@ function pageReport(data){
  box.append(advice,element('h3','Verdeling'),split,element('h3','Requests'),fileRequests(data.requests,data.load));
  return box;
 }
-function shareControls(data){
- const row=element('div',undefined,'share-row');
- const button=element('button',data.shared?t("Kopieer deellink"):t("Deel rapport"));button.type='button';
- const link=element('input');link.type='url';link.readOnly=true;link.hidden=true;link.setAttribute('aria-label',t("Deellink"));
- const note=element('p',data.shared?t("Opgeslagen meting"):t("De link opent deze meting en blijft zeven dagen geldig."),'hint');note.setAttribute('aria-live','polite');
- let url=data.shared?location.origin+location.pathname+location.search:'';
- button.addEventListener('click',async()=>{
-  button.disabled=true;
-  try{
-   if(!url){
-    const response=await fetch(pageState.endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'share',draft:data.draft})});
-    const share=await response.json();
-    if(!response.ok||!share.ok)throw new Error(share.error||t("De deellink kon niet worden gemaakt."));
-    url=new URL(share.path,location.origin).href;
-   }
-   link.value=url;link.hidden=false;button.textContent=t("Kopieer deellink");
-   try{await navigator.clipboard.writeText(url);note.textContent=t("Deellink gekopieerd.");}
-   catch{link.focus();link.select();note.textContent=t("Kopieer de geselecteerde deellink.");}
-  }catch(error){note.textContent=error.message;}finally{button.disabled=false;}
- });
- row.append(button,link,note);return row;
-}
 function render(data){
- const outer=element('div',undefined,'result-head'),title=element('h2',data.title);title.id='report-title';
- outer.append(title,element('span',data.target,'target'));result.replaceChildren(outer);
- if(data.measured){
-  const date=new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeStyle:'short'}).format(data.measured*1000);
-  result.append(element('p',t("Gemeten op ")+date,'measured'));
- }
- if(data.draft||data.shared)result.append(shareControls(data));
- else if('draft' in data)result.append(element('p',t("Delen is tijdelijk niet beschikbaar voor deze meting."),'hint'));
+ result.replaceChildren();
  if(data.requests)result.append(pageReport(data));
  else if(data.certs)result.append(...tlsReport(data));
  else if(data.groups)result.append(...groupTabs('Resolver',data.groups,g=>resultTable(data.columns,g.rows),group,n=>{group=n;}));
@@ -486,7 +450,7 @@ function render(data){
   if(match){const lat=Number(match[1]),lon=Number(match[2]),d=.08;const map=element('section',undefined,'ip-map'),head=element('div');head.append(element('h3',t('Geschatte locatie')));const open=element('a',t('Open grotere kaart'));open.href='https://www.openstreetmap.org/?mlat='+encodeURIComponent(lat)+'&mlon='+encodeURIComponent(lon)+'#map=11/'+encodeURIComponent(lat)+'/'+encodeURIComponent(lon);open.target='_blank';open.rel='noopener noreferrer';head.append(open);map.append(head);const frame=document.createElement('iframe');frame.title=t('Kaart van de geschatte IP-locatie');frame.loading='eager';frame.src='https://www.openstreetmap.org/export/embed.html?bbox='+encodeURIComponent((lon-d)+','+(lat-d)+','+(lon+d)+','+(lat+d))+'&layer=mapnik&lang=en&marker='+encodeURIComponent(lat+','+lon);console.log('[Microscience IP Lookup] OpenStreetMap embed', {lat, lon, src:frame.src});frame.addEventListener('load',()=>console.log('[Microscience IP Lookup] OpenStreetMap embed loaded'));frame.addEventListener('error',()=>console.log('[Microscience IP Lookup] OpenStreetMap embed failed'));map.append(frame,element('p',t('Locatie is benaderend en gebaseerd op het IP-netwerk. Kaart: OpenStreetMap.')));result.append(map);}else console.log('[Microscience IP Lookup] No usable coordinates in IP response', {rows:data.rows});
  }
  if(data.links){
-  const sources=element('div',undefined,'share-row');
+  const sources=element('div',undefined,'source-links');
   for(const entry of data.links){
    const url=new URL(entry.href);if(url.protocol!=='https:')continue;
    const a=element('a',entry.label);a.href=url.href;a.target='_blank';a.rel='noopener noreferrer';sources.append(a);
@@ -507,18 +471,12 @@ byId('check').addEventListener('submit',async e=>{
   const data=await response.json();
   if(!response.ok||!data.ok)throw new Error(data.error||t("De meting is mislukt."));
   if(active!==task)return;
-  render(data);status.textContent=t("Meting afgerond.");
+  render(data);status.textContent='';
  }catch(error){
   if(active!==task)return;
   status.className='error';status.textContent=error instanceof SyntaxError?t("De meting gaf geen leesbaar antwoord."):error.message;
  }finally{if(active===task){active=null;submit.disabled=false;}}
 });
-if(pageState.route && (!pageState.tool || pageState.tool===pageState.route.tool)){
- target.value=pageState.report?.target||pageState.route.host;
- select(pageState.route.tool,false);
- if(pageState.report)render(pageState.report);
-}
-if(pageState.error){status.className='error';status.textContent=pageState.error;}
 </script>
 </body>
 </html>

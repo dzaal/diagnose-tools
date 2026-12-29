@@ -910,7 +910,7 @@ final class Diagnostics
         curl_exec($c);
         $info = curl_getinfo($c);
         $error = $received > $limit ? 'Downloadlimiet bereikt' : curl_error($c);
-        return ['url'=>$url,'status'=>$info['http_code'],'type'=>$info['content_type'] ?? '', 'headers'=>$headers,'body'=>$body,
+        return ['url'=>$url,'status'=>$info['http_code'],'ip'=>$info['primary_ip'] ?? '','type'=>$info['content_type'] ?? '', 'headers'=>$headers,'body'=>$body,
             'bytes'=>(int)$info['size_download'],'at'=>$before,'dns'=>max(0,microtime(true)-$before-$info['total_time']),
             'connect'=>$info['connect_time'],'tls'=>(float)curl_getinfo($c,CURLINFO_APPCONNECT_TIME),
             'ttfb'=>$info['starttransfer_time'],'total'=>$info['total_time'],'protocol'=>match($info['http_version'] ?? 0) {CURL_HTTP_VERSION_1_0=>'http/1.0',CURL_HTTP_VERSION_1_1=>'http/1.1',3,4,5=>'h2',30,31=>'h3',default=>''},'error'=>$error];
@@ -920,9 +920,13 @@ final class Diagnostics
     {
         $hops = [];
         for ($i=0;$i<5;$i++) {
-            $item = $this->fetch($url,$limit); $hops[]=$item;
-            if ($item['status']<300 || $item['status']>=400 || !isset($item['headers']['location'])) break;
-            $url = self::relative($item['headers']['location'],$url);
+            $item = $this->fetch($url,$limit);
+            if ($item['status']>=300 && $item['status']<400 && isset($item['headers']['location'])) {
+                $item['redirect_to'] = self::relative($item['headers']['location'],$url);
+            }
+            $hops[] = $item;
+            if (!isset($item['redirect_to'])) break;
+            $url = $item['redirect_to'];
         }
         return $hops;
     }
@@ -936,6 +940,7 @@ final class Diagnostics
         $requests = $found['requests'];
         $documents = array_values(array_filter($requests, static fn(array $r): bool => $r['main']));
         $last = end($documents) ?: $requests[0];
+        $redirects = self::documentRedirects($documents);
         $advice = self::advice($requests);
         $weight = array_sum(array_column($advice, 'weight'));
         $score = $weight ? (int)round(array_sum(array_map(static fn(array $a): float => $a['score'] * $a['weight'], $advice)) / $weight) : 0;
@@ -944,9 +949,29 @@ final class Diagnostics
             .($browser && !$found['scripts'] ? ' JavaScript stond uit, omdat deze website niet op deze server staat; onderdelen die een script laadt ontbreken dus.' : '')
             .($found['complete'] ? '' : ' De limiet voor tijd, omvang of aantal requests is bereikt: de meting is niet volledig.')
             .' Het cijfer is een eigen telling en niet te vergelijken met dat van andere tools.';
-        return ['title' => 'Paginatest', 'requests' => $requests, 'load' => $found['load'], 'paint' => $found['paint'], 'dom' => $found['dom'], 'shot' => $found['shot'],
+        return ['title' => 'Paginatest', 'requests' => $requests, 'redirects' => $redirects, 'load' => $found['load'], 'paint' => $found['paint'], 'dom' => $found['dom'], 'shot' => $found['shot'],
             'bytes' => array_sum(array_column($requests, 'bytes')), 'status' => $last['status'], 'final' => $last['url'], 'reaction' => $last['status'] ? $last['wait'] : null,
             'score' => $score, 'grade' => self::grade($score), 'advice' => $advice, 'note' => $note];
+    }
+
+    /** Pair each HTTP redirect with the immediately following document, when it was reached. */
+    private static function documentRedirects(array $documents): array
+    {
+        $redirects = [];
+        foreach ($documents as $index => $document) {
+            $destination = $document['redirect_to'] ?? '';
+            $host = parse_url($destination, PHP_URL_HOST);
+            if (!is_string($host) || $host === '') continue;
+            $next = $documents[$index + 1] ?? [];
+            $ip = ($next['url'] ?? '') === $destination ? ($next['ip'] ?? '') : '';
+            $redirects[] = [
+                'status' => $document['status'],
+                'url' => $destination,
+                'host' => $host,
+                'ip' => self::publicIp($ip) ? $ip : '',
+            ];
+        }
+        return $redirects;
     }
 
     private static function grade(int $score): string
@@ -1066,6 +1091,10 @@ final class Diagnostics
             $requests[]=['url'=>$r['url'],'type'=>$type,'status'=>(int)$r['status'],'bytes'=>$r['bytes']??0,'protocol'=>$r['protocol']??'','encoding'=>$r['headers']['content-encoding']??'','cache'=>$r['headers']['cache-control']??'',
                 'expires'=>$r['headers']['expires']??'','mime'=>$mime,'main'=>$r['kind']==='Document','start'=>isset($r['at'])?(int)round(($r['at']-$start)*1000):0,'blocked'=>0,'connect'=>$ms('dns')+$ms('connect'),'ssl'=>max(0,$ms('tls')-$ms('connect')),
                 'wait'=>max(0,$ms('ttfb')-$before),'receive'=>max(0,$ms('total')-$ms('ttfb')),'total'=>isset($r['total'])?$ms('dns')+$ms('total'):null,'error'=>$r['error']];
+            if ($r['kind'] === 'Document') {
+                $requests[array_key_last($requests)]['ip'] = $r['ip'] ?? '';
+                if (isset($r['redirect_to'])) $requests[array_key_last($requests)]['redirect_to'] = $r['redirect_to'];
+            }
         }
         return ['requests'=>$requests,'load'=>(int)round((microtime(true)-$start)*1000),'dom'=>null,'paint'=>null,'shot'=>null,'complete'=>!$queue];
     }

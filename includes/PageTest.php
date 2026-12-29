@@ -274,11 +274,20 @@ final class PageTest
         }
         if (!$this->recording || !str_starts_with($method, 'Network.')) return;
         if ($method === 'Network.requestWillBeSent') {
-            if (isset($p['redirectResponse'], $this->open[$key])) {
-                $this->response($this->open[$key], $p['redirectResponse'], (string)($p['type'] ?? ''));
-                $this->finish($key, (float)$p['timestamp'], (int)($p['redirectResponse']['encodedDataLength'] ?? 0));
-            }
             $url = (string)($p['request']['url'] ?? '');
+            if (isset($p['redirectResponse'], $this->open[$key])) {
+                $index = $this->open[$key];
+                $redirect = $p['redirectResponse'];
+                $this->response($index, $redirect, (string)($p['type'] ?? ''));
+                $headers = array_change_key_case($redirect['headers'] ?? []);
+                if ($this->requests[$index]['main'] && $this->requests[$index]['status'] >= 300
+                    && $this->requests[$index]['status'] < 400 && isset($headers['location'])
+                    && !isset($headers['non-authoritative-reason'])
+                    && preg_match('~^https?://~i', $url) && strlen($url) <= 1400) {
+                    $this->requests[$index]['redirect_to'] = $url;
+                }
+                $this->finish($key, (float)$p['timestamp'], (int)($redirect['encodedDataLength'] ?? 0));
+            }
             if (!preg_match('~^(https?|wss?)://~i', $url) || count($this->requests) >= self::MAX_REQUESTS) return;
             $this->requests[] = ['at' => (float)$p['timestamp'], 'url' => mb_strcut($url, 0, 1400), 'type' => self::type((string)($p['type'] ?? ''), ''), 'status' => 0, 'bytes' => 0, 'protocol' => '', 'encoding' => '', 'cache' => '', 'expires' => '', 'mime' => '',
                 'main' => ($p['type'] ?? '') === 'Document' && ($p['frameId'] ?? '') === $this->frame, 'blocked' => 0, 'connect' => 0, 'ssl' => 0, 'wait' => 0, 'receive' => 0, 'total' => null, 'error' => ''];
@@ -317,6 +326,11 @@ final class PageTest
         $headers = array_change_key_case($response['headers'] ?? []);
         $r['status'] = (int)($response['status'] ?? 0);
         if (($why = $this->refusal($r['url'])) !== '') { $r['status'] = 0; $r['error'] = $why; }
+        if ($r['main'] && $r['status'] > 0) {
+            // Chromium can report the local proxy address; use the upstream address the proxy pinned.
+            $host = strtolower((string) parse_url($r['url'], PHP_URL_HOST));
+            $r['ip'] = $this->addresses[$host][0] ?? '';
+        }
         $r['type'] = self::type($type, strtolower((string)($response['mimeType'] ?? '')));
         $r['mime'] = substr((string)($response['mimeType'] ?? ''), 0, 80);
         $r['protocol'] = substr((string)($response['protocol'] ?? ''), 0, 12);

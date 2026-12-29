@@ -13,6 +13,27 @@ jobs:
       - uses: actions/checkout@v4
       - name: Lint plugin
         run: find . -name '*.php' -print0 | xargs -0 -n1 php -l
+      - name: Verify the redirect chain
+        run: |
+          php <<'PHP'
+          <?php
+          define('ABSPATH', __DIR__);
+          require 'includes/Diagnostics.php';
+
+          $redirects = new ReflectionMethod(Microscience\Diagnostics\Diagnostics::class, 'documentRedirects');
+          $actual = $redirects->invoke(null, [
+              ['url'=>'http://example.com/', 'status'=>301, 'redirect_to'=>'https://example.com/'],
+              ['url'=>'https://example.com/', 'status'=>308, 'ip'=>'1.1.1.1', 'redirect_to'=>'https://www.example.com/final'],
+              ['url'=>'https://www.example.com/final', 'status'=>302, 'ip'=>'2606:4700:4700::1111', 'redirect_to'=>'https://example.org/'],
+              ['url'=>'https://example.org/', 'status'=>200, 'ip'=>'127.0.0.1'],
+          ]);
+          $expected = [
+              ['status'=>301, 'url'=>'https://example.com/', 'host'=>'example.com', 'ip'=>'1.1.1.1'],
+              ['status'=>308, 'url'=>'https://www.example.com/final', 'host'=>'www.example.com', 'ip'=>'2606:4700:4700::1111'],
+              ['status'=>302, 'url'=>'https://example.org/', 'host'=>'example.org', 'ip'=>''],
+          ];
+          if ($actual !== $expected) exit(1);
+          PHP
       - name: Boot WordPress and verify diagnostics access
         shell: bash
         run: |
@@ -58,13 +79,9 @@ jobs:
           curl -fsS "$endpoint" > "$RUNNER_TEMP/public.html"
           grep -q 'data-type="dns"' "$RUNNER_TEMP/public.html"
           curl -fsS --max-time 35 -H 'Content-Type: application/json' --data '{"tool":"dns","target":"example.com"}' "$endpoint" > "$RUNNER_TEMP/dns.json"
-          draft=$(php -r '$data = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR); if (count($data["groups"]) !== 2 || empty($data["draft"])) { exit(1); } echo $data["draft"];' "$RUNNER_TEMP/dns.json")
-          curl -fsS -H 'Content-Type: application/json' --data "{\"action\":\"share\",\"draft\":\"$draft\"}" "$endpoint" > "$RUNNER_TEMP/share.json"
-          share=$(php -r '$data = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR); echo $data["path"];' "$RUNNER_TEMP/share.json")
-          curl -fsS "$share" > "$RUNNER_TEMP/shared.html"
-          grep -q '"shared":true' "$RUNNER_TEMP/shared.html"
-          test "$(curl -s -o /dev/null -w "%{http_code}" "$endpoint&report_route=invalid")" = 404
-
+          php -r '$data = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR); if (count($data["groups"]) !== 2 || array_key_exists("draft", $data) || array_key_exists("measured", $data)) exit(1);' "$RUNNER_TEMP/dns.json"
+          test "$(curl -s -o /dev/null -w "%{http_code}" "$endpoint&report_route=invalid")" = 410
+          test "$(curl -s -o /dev/null -w "%{http_code}" -H 'Content-Type: application/json' --data '{"action":"share","draft":"old"}' "$endpoint")" = 422
           curl -fsS "$endpoint&diagnostics_tool=ip" > "$RUNNER_TEMP/ip.html"
           grep -q '"tool":"ip"' "$RUNNER_TEMP/ip.html"
           if grep -Eq '<header[ >]|<h1[ >]|<nav class="tabs"' "$RUNNER_TEMP/ip.html"; then exit 1; fi
