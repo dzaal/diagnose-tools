@@ -308,12 +308,13 @@ function certificateReport(data,c){
   text.append(element('p',x.role,'role'),element('p',x.name+(x.org&&x.org!==x.name?' · '+x.org:'')),element('p',t("Ondertekend door ")+(x.issuer||'—'),'sub'),element('p',t("Geldig ")+day(x.from)+' – '+day(x.to),'sub'));
   li.append(text,pemButtons(x));chain.append(li);
  });
+ const pq=/ML-KEM|MLKEM|Kyber|X25519MLKEM|post.?quantum|hybrid/i.test(String(c.connection||''))?t('Onderhandeld'):t('Niet onderhandeld');
  box.append(top,row,checks,element('h3',t("Certificaatgegevens")),facts('details',[
   [t("Naam (CN)"),c.name],[t("Uitgever"),c.issuer],['Type',c.kind,{wide:true}],
   [t("Certificaatnamen (")+c.names.length+')',c.names.length?names:'—',{wide:true}],
   [t("Serienummer"),c.serial,{code:true}],[t("SHA-256-vingerafdruk"),c.sha256,{code:true}]]),
   element('h3',t("Beveiliging")),facts('details',[
-  [t("Sleutel en handtekening"),c.key],[t("Verbinding"),c.connection],
+  [t("Sleutel en handtekening"),c.key],[t("Verbinding"),c.connection],[t("Post-quantum key exchange"),pq,{sub:t('Gebaseerd op de werkelijk onderhandelde TLS-verbinding.')}],
   ['Certificate Transparency',c.scts===1?t("1 SCT in het certificaat"):c.scts+t(" SCT’s in het certificaat")],
   ['DNS CAA',caa,{sub:data.caa.records===null?'':data.caa.records.length?t("Van ")+data.caa.name:t("Elke certificaatautoriteit mag een certificaat uitgeven")}]]),
   element('h3',t("Certificaatketen")),chain);
