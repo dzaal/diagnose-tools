@@ -16,8 +16,10 @@ final class Diagnostics
     private array $dnsCache = [];
     private float $deadline;
 
-    public function __construct()
-    {
+    public function __construct(
+        private readonly string $ipApiKey = '',
+        private readonly string $ipApiDirectory = '',
+    ) {
         $this->deadline = microtime(true) + 22;
     }
 
@@ -764,12 +766,17 @@ final class Diagnostics
 
     private function ipApiRows(string $ip): array
     {
-        $docroot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
-        $dir = getenv('MICROSCIENCE_IPAPI_DIR') ?: ($docroot ? dirname($docroot).'/.diagnose-ipapi' : '');
-        if ($dir === '') return [];
-        $config = json_decode((string)@file_get_contents($dir.'/config.json',false,null,0,4096),true);
-        $key = $config['key'] ?? '';
-        if (!is_string($key) || !preg_match('/^[A-Za-z0-9_.-]{1,256}$/D',$key)) return [];
+        $key = $this->ipApiKey;
+        $dir = $this->ipApiDirectory;
+        $config = [];
+        if ($key === '') {
+            $docroot = realpath((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''));
+            $dir = getenv('MICROSCIENCE_IPAPI_DIR') ?: ($docroot ? dirname($docroot).'/.diagnose-ipapi' : '');
+            if ($dir === '') return [];
+            $config = json_decode((string) @file_get_contents($dir.'/config.json', false, null, 0, 4096), true);
+            $key = $config['key'] ?? '';
+        }
+        if ($dir === '' || !is_string($key) || !preg_match('/^[A-Za-z0-9_.-]{1,256}$/D', $key)) return [];
 
         $unavailable = [['ipapi.is','De gegevensbron is tijdelijk niet bereikbaar.']];
         $lock = @fopen($dir.'/usage.lock','c');
@@ -781,6 +788,12 @@ final class Diagnostics
             $date = gmdate('Y-m-d');
             $state = json_decode((string)@file_get_contents($statePath,false,null,0,524_288),true);
             if (($state['date'] ?? '') !== $date) $state = ['date'=>$date,'used'=>0,'rows'=>[]];
+            if ($this->ipApiKey !== '') {
+                $keyId = hash('sha256', $key);
+                if (($state['key_id'] ?? '') !== $keyId) {
+                    $state = ['date'=>$date,'used'=>0,'rows'=>[],'key_id'=>$keyId];
+                }
+            }
             if (isset($state['rows'][$ip])) return $state['rows'][$ip];
             $limit = max(1,min(100,(int)($config['daily_limit'] ?? 10)));
             if ($state['used'] >= $limit || ($state['retry_at'] ?? 0) > time()) {

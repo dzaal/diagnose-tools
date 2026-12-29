@@ -73,7 +73,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
             default=>Diagnostics::host($input['target'])
         };
         if(!allowedRequest($diagnosticsSite, $input['tool']==='page'?2:1)){ http_response_code(429); throw new RuntimeException('De tijdelijke limiet is bereikt. Probeer het over een minuut opnieuw.'); }
-        $d=new Diagnostics();
+        $ipApiKey = $input['tool'] === 'ip' ? $diagnosticsIpApiKey : '';
+        $d = new Diagnostics($ipApiKey, $ipApiKey === '' ? '' : workFolder($diagnosticsSite));
         $result=match($input['tool']){
             'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'ip'=>$d->ipLookup($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target,workFolder($diagnosticsSite))
         };
@@ -93,11 +94,14 @@ $requestedRoute = $_GET['report_route'] ?? null;
 $routedPath = is_string($requestedRoute) && strlen($requestedRoute) <= 300 ? $requestedRoute : null;
 $route = $routedPath !== null ? Reports::route($routedPath) : null;
 $languageUrl = add_query_arg('lang',$language === 'en' ? 'nl' : 'en',$diagnosticsEndpoint);
+if ($diagnosticsTool !== '') {
+    $languageUrl = add_query_arg('diagnostics_tool', $diagnosticsTool, $languageUrl);
+}
 if ($route) {
     $languageUrl = add_query_arg('report_route',rawurlencode($routedPath),$languageUrl);
 }
 $visitorIp = filter_var((string)($_SERVER['REMOTE_ADDR'] ?? ''), FILTER_VALIDATE_IP) ?: '';
-$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>$diagnosticsEndpoint, 'route'=>$route, 'report'=>null, 'visitorIp'=>$visitorIp];
+$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>$diagnosticsEndpoint, 'route'=>$route, 'tool'=>$diagnosticsTool, 'report'=>null, 'visitorIp'=>$visitorIp];
 if (!$route && $requestedRoute !== null) {
     http_response_code(404);
     $pageState['error']=Language::text('Ongeldige deellink.',$language);
@@ -112,7 +116,7 @@ if ($route && $route['id'] !== '') {
     }
 }
 $nonce=base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data: https://microscience.nl; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data:; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!doctype html>
@@ -145,16 +149,19 @@ header('Content-Type: text/html; charset=utf-8');
 .top-links{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px}
 /* Microscience visual layer */
 .ip-map{margin-top:18px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--light)}.ip-map>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#eaf0f8}.ip-map h3{margin:0;font-size:1rem}.ip-map a{font-size:.84rem;font-weight:650}.ip-map iframe{display:block;width:50%;height:330px;margin-left:auto;border:0}.ip-map p{margin:0;padding:9px 16px;color:var(--muted);font-size:.84rem;text-align:right}@media(max-width:820px){.ip-map iframe{width:100%}.ip-map p{text-align:left}}
-body{background:radial-gradient(circle at 8% 8%,#d6f1ea 0 12%,transparent 30%),radial-gradient(circle at 94% 18%,#e4dcff 0 8%,transparent 28%),var(--paper)}
-header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom-color:#c9dce0}.top{min-height:82px}.brand img{width:174px;height:auto;display:block}.source{padding:7px 10px;border-radius:999px;background:#eef5ff}.source:hover{background:#dff4ef}.surface{border-radius:22px;border-color:#c9dce0;box-shadow:0 18px 50px #10243f18}.tabs{background:linear-gradient(90deg,#eef8f7,#f5f0ff)}.tabs button[aria-pressed=true]{color:var(--teal);border-bottom-color:var(--teal)}.submit{background:linear-gradient(135deg,#1749a8,#16867f);border:0;box-shadow:0 8px 18px #16867f35}
+html,body{background:transparent}
+.shell{width:min(1160px,100%);padding:4px 2px 8px}
+.shell > .surface{background:transparent;box-shadow:none;border:0;border-radius:0}
+.tabs button[aria-pressed=true]{color:var(--teal);border-bottom-color:var(--teal)}
+.submit{background:linear-gradient(135deg,#1749a8,#16867f);border:0}
+.form-help{display:flex;align-items:baseline;justify-content:space-between;gap:8px 24px;flex-wrap:wrap}
+.language{font-size:.875rem;white-space:nowrap}
 </style>
 </head>
 <body>
-<header><div class="shell top"><div class="brand"><img src="https://microscience.nl/wp-content/uploads/microscience/microscience.svg" alt="Microscience"></div><div class="top-links"><a class="source" href="<?= esc_url($languageUrl) ?>" lang="<?= $language === 'en' ? 'nl' : 'en' ?>"><?= $language === 'en' ? 'Nederlands' : 'English' ?></a><a class="source" href="https://github.com/dzaal/diagnose-tools/tree/wordpress-plugin" target="_blank" rel="noopener"><?= $label('Broncode op GitHub') ?></a></div></div></header>
 <main class="shell">
-<h1><?= $label('Diagnosetools') ?></h1>
-<p class="lead"><?= $label('Onderzoek DNS, domeinregistratie, certificaten, e-mail of de laadtijd van een webpagina.') ?></p>
 <div class="surface">
+<?php if ($diagnosticsTool === '') : ?>
 <nav class="tabs" aria-label="<?= $label('Diagnosetools') ?>">
 <button type="button" data-type="dns" aria-pressed="true">DNS</button>
 <button type="button" data-type="whois" aria-pressed="false">WHOIS</button>
@@ -164,10 +171,14 @@ header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom
 <button type="button" data-type="page" aria-pressed="false"><?= $label('Paginatest') ?></button>
 <button type="button" data-type="ip" aria-pressed="false">IP Lookup</button>
 </nav>
+<?php endif; ?>
 <form id="check">
 <label for="target" id="label"><?= $label('Domeinnaam') ?></label>
 <div class="form-line"><input id="target" name="target" required placeholder="example.com" inputmode="url" autocomplete="off" spellcheck="false" maxlength="1400" aria-describedby="hint"><button class="submit" id="submit" type="submit"><?= $label('Start DNS-analyse') ?></button></div>
+<div class="form-help">
 <p class="hint" id="hint"><?= $label('Bekijk publieke DNS-records, TTL en DNSSEC, per resolver: Cloudflare of Google.') ?></p>
+<a class="language" href="<?= esc_url($languageUrl) ?>" lang="<?= $language === 'en' ? 'nl' : 'en' ?>"><?= $language === 'en' ? 'Nederlands' : 'English' ?></a>
+</div>
 </form>
 </div>
 <p id="status" role="status" aria-live="polite"></p>
@@ -220,7 +231,8 @@ function select(name,focus){
 }
 for(const button of tabs)button.addEventListener('click',()=>select(button.dataset.type,true));
 function restoreToolSlug(){const raw=location.hash.replace(/^#/,'');if(!raw)return;const slash=raw.indexOf('/'),name=decodeURIComponent(slash<0?raw:raw.slice(0,slash));if(!tabs.some(b=>b.dataset.type===name))return;select(name,false);if(slash>=0){target.value=decodeURIComponent(raw.slice(slash+1));tidyTarget();}}
-restoreToolSlug();
+if (pageState.tool) select(pageState.tool,false);
+else restoreToolSlug();
 
 function dnsRecordList(records){
  const list=element('div',undefined,'dns-records');
@@ -501,7 +513,7 @@ byId('check').addEventListener('submit',async e=>{
   status.className='error';status.textContent=error instanceof SyntaxError?t("De meting gaf geen leesbaar antwoord."):error.message;
  }finally{if(active===task){active=null;submit.disabled=false;}}
 });
-if(pageState.route){
+if(pageState.route && (!pageState.tool || pageState.tool===pageState.route.tool)){
  target.value=pageState.report?.target||pageState.route.host;
  select(pageState.route.tool,false);
  if(pageState.report)render(pageState.report);

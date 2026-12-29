@@ -64,3 +64,29 @@ jobs:
           curl -fsS "$share" > "$RUNNER_TEMP/shared.html"
           grep -q '"shared":true' "$RUNNER_TEMP/shared.html"
           test "$(curl -s -o /dev/null -w "%{http_code}" "$endpoint&report_route=invalid")" = 404
+
+          curl -fsS "$endpoint&diagnostics_tool=ip" > "$RUNNER_TEMP/ip.html"
+          grep -q '"tool":"ip"' "$RUNNER_TEMP/ip.html"
+          if grep -Eq '<header[ >]|<h1[ >]|<nav class="tabs"' "$RUNNER_TEMP/ip.html"; then exit 1; fi
+          page_id=$(docker exec -u www-data wp php -r '
+              require "/var/www/html/wp-load.php";
+              $id = wp_insert_post([
+                  "post_type" => "page",
+                  "post_status" => "publish",
+                  "post_title" => "Hidden test heading",
+                  "post_content" => "[microscience_ip]",
+                  "page_template" => "microscience-diagnostics-blank.php",
+              ], true);
+              if (is_wp_error($id)) exit(1);
+              echo $id;
+          ')
+          curl -fsS "$base/?page_id=$page_id" > "$RUNNER_TEMP/blank.html"
+          grep -q 'microscience-diagnostics-content' "$RUNNER_TEMP/blank.html"
+          grep -q 'diagnostics_tool=ip' "$RUNNER_TEMP/blank.html"
+          if grep -Eq '<header[ >]|<h1[ >]' "$RUNNER_TEMP/blank.html"; then exit 1; fi
+          key_nonce=$(python3 -c 'import re,sys; print(re.search(r"""name="action" value="microscience_diagnostics_save_ipapi">\s*<input[^>]*name="_wpnonce" value="([^"]+)""",open(sys.argv[1]).read()).group(1))' "$RUNNER_TEMP/tools.html")
+          test_key=$(openssl rand -hex 24)
+          wp_admin "$base/wp-admin/admin-post.php" --data "action=microscience_diagnostics_save_ipapi&ipapi_key=$test_key&_wpnonce=$key_nonce" > /dev/null
+          wp_admin "$base/wp-admin/tools.php?page=microscience_diagnostics" > "$RUNNER_TEMP/key.html"
+          grep -q 'A WordPress key is saved' "$RUNNER_TEMP/key.html"
+          if grep -Fq "$test_key" "$RUNNER_TEMP/key.html"; then exit 1; fi
