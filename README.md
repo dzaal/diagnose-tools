@@ -22,3 +22,7 @@ Stel MICROSCIENCE_REPORT_DIR in op een schrijfbare map buiten de documentroot vo
 Voor ipapi.is wijst MICROSCIENCE_IPAPI_DIR naar een besloten map buiten de documentroot met een server-side config.json met de velden key en daily_limit. Zonder ingestelde map wordt .diagnose-ipapi naast de documentroot gebruikt. De applicatie verstuurt de sleutel in de X-API-Key-header en bewaart de gerapporteerde velden per IP tot de volgende UTC-dag. Bewaar de map met modus 0700 en config.json met modus 0600. Vernieuw deze configuratie wanneer de sleutel wijzigt.
 
 De interface opent standaard in het Engels. De taalkeuze Nederlands geldt voor volgende bezoeken en gedeelde rapporten in dezelfde browser.
+
+## WordPress
+
+Installeer [Microscience Diagnostics](https://github.com/dzaal/diagnose-tools/tree/wordpress-plugin) op je eigen WordPress-site via de [plugin-ZIP](https://github.com/dzaal/diagnose-tools/archive/refs/heads/wordpress-plugin.zip). De plugin bevat alle zeven diagnosetools, gedeelde rapporten en een optionele publieke shortcode.
