@@ -1,6 +1,12 @@
 <?php
 declare(strict_types=1);
 
+namespace Microscience\Diagnostics;
+
+use InvalidArgumentException;
+
+defined('ABSPATH') || exit;
+
 final class Reports
 {
     private const SLUGS = ['dns'=>'dns','tls'=>'ssl','dmarc'=>'dmarc','smtp'=>'smtp','whois'=>'whois','page'=>'paginatest','ip'=>'ip'];
@@ -11,12 +17,11 @@ final class Reports
     private const MAX_FILES = 2400;
     private string $folder;
 
-    public function __construct(?string $folder = null)
+    public function __construct(string $site)
     {
         $configured = getenv('MICROSCIENCE_REPORT_DIR');
-        $docroot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
-        $private = $docroot ? dirname($docroot).'/.diagnose-reports' : '';
-        $this->folder = $folder ?? ($configured ?: (is_dir($private) ? $private : sys_get_temp_dir().'/microscience-reports-'.substr(hash('sha256',__DIR__),0,16)));
+        $base = $configured ?: sys_get_temp_dir();
+        $this->folder = rtrim($base, '/\\').'/microscience-reports-'.substr($site,0,20);
     }
 
     private static function idValid(string $id): bool

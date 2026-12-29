@@ -1,6 +1,14 @@
 <?php
 declare(strict_types=1);
 
+namespace Microscience\Diagnostics;
+
+use InvalidArgumentException;
+use RuntimeException;
+use Throwable;
+
+defined('ABSPATH') || exit;
+
 require __DIR__.'/Diagnostics.php';
 require __DIR__.'/Reports.php';
 require __DIR__.'/Language.php';
@@ -15,17 +23,17 @@ header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header('X-Robots-Tag: noindex');
 
-function workFolder(): string
+function workFolder(string $site): string
 {
-    $folder = sys_get_temp_dir().'/microscience-diagnose-'.substr(hash('sha256',__DIR__),0,16);
+    $folder = sys_get_temp_dir().'/microscience-diagnose-'.substr($site,0,20);
     if ((!is_dir($folder) && !@mkdir($folder,0700) && !is_dir($folder)) || is_link($folder)) throw new RuntimeException('De werkmap is niet beschikbaar.');
     return $folder;
 }
 
 /** A page test costs more than a lookup: it starts a browser */
-function allowedRequest(int $cost): bool
+function allowedRequest(string $site, int $cost): bool
 {
-    $folder = workFolder();
+    $folder = workFolder($site);
     $file = $folder.'/limits.json';
     if (is_link($file)) return false;
     $fp = @fopen($file,'c+');
@@ -52,9 +60,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
         }
         $input=json_decode(file_get_contents('php://input',false,null,0,4096),true);
         if (is_array($input) && ($input['action'] ?? '')==='share') {
-            $link = is_string($input['draft'] ?? null) ? (new Reports())->publish($input['draft']) : null;
+            $link = is_string($input['draft'] ?? null) ? (new Reports($diagnosticsSite))->publish($input['draft']) : null;
             if (!$link) { http_response_code(404); throw new RuntimeException('Deze meting kan niet meer worden gedeeld. Voer de meting opnieuw uit.'); }
-            echo json_encode(['ok'=>true,'path'=>$link],JSON_THROW_ON_ERROR);
+            echo json_encode(['ok'=>true,'path'=>add_query_arg('report_route',rawurlencode($link),$diagnosticsEndpoint)],JSON_THROW_ON_ERROR);
             exit;
         }
         if (!is_array($input) || !is_string($input['target']??null) || !is_string($input['tool']??null)) throw new InvalidArgumentException('Vul een domeinnaam of URL in.');
@@ -64,12 +72,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
             'ip'=>Diagnostics::ipAddress($input['target']),
             default=>Diagnostics::host($input['target'])
         };
-        if(!allowedRequest($input['tool']==='page'?2:1)){ http_response_code(429); throw new RuntimeException('De tijdelijke limiet is bereikt. Probeer het over een minuut opnieuw.'); }
+        if(!allowedRequest($diagnosticsSite, $input['tool']==='page'?2:1)){ http_response_code(429); throw new RuntimeException('De tijdelijke limiet is bereikt. Probeer het over een minuut opnieuw.'); }
         $d=new Diagnostics();
         $result=match($input['tool']){
-            'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'ip'=>$d->ipLookup($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target,workFolder())
+            'dns'=>$d->dns($target), 'whois'=>$d->whois($target), 'ip'=>$d->ipLookup($target), 'tls'=>$d->tls($target), 'dmarc'=>$d->dmarc($target), 'smtp'=>$d->smtp($target), 'page'=>$d->page($target,workFolder($diagnosticsSite))
         };
-        $draft=(new Reports())->draft($input['tool'],$target,$result);
+        $draft=(new Reports($diagnosticsSite))->draft($input['tool'],$target,$result);
         echo json_encode(Language::report(['ok'=>true,'target'=>$target,'draft'=>$draft,'measured'=>time()]+$result,$language),JSON_THROW_ON_ERROR|JSON_INVALID_UTF8_SUBSTITUTE);
     } catch (InvalidArgumentException|RuntimeException $e) {
         if (http_response_code()===200 || http_response_code()===false) http_response_code(422);
@@ -81,18 +89,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
     exit;
 }
 if (($_SERVER['REQUEST_METHOD']??'GET')!=='GET' && ($_SERVER['REQUEST_METHOD']??'')!=='HEAD') { http_response_code(405); exit; }
-$requestPath = parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
-$routedPath = is_string($_GET['report_route'] ?? null) ? $_GET['report_route'] : $requestPath;
-$route = is_string($routedPath) ? Reports::route($routedPath) : null;
-$scriptPath = (string)($_SERVER['SCRIPT_NAME'] ?? '');
+$requestedRoute = $_GET['report_route'] ?? null;
+$routedPath = is_string($requestedRoute) && strlen($requestedRoute) <= 300 ? $requestedRoute : null;
+$route = $routedPath !== null ? Reports::route($routedPath) : null;
+$languageUrl = add_query_arg('lang',$language === 'en' ? 'nl' : 'en',$diagnosticsEndpoint);
+if ($route) {
+    $languageUrl = add_query_arg('report_route',rawurlencode($routedPath),$languageUrl);
+}
 $visitorIp = filter_var((string)($_SERVER['REMOTE_ADDR'] ?? ''), FILTER_VALIDATE_IP) ?: '';
-$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>str_ends_with($scriptPath,'/index.php') ? $scriptPath : '/', 'route'=>$route, 'report'=>null, 'visitorIp'=>$visitorIp];
-if (!$route && is_string($routedPath) && preg_match('~^/(?:diagnostics/)?(?:dns|ssl|dmarc|smtp|whois|paginatest|ip)/~D',$routedPath)) {
+$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>$diagnosticsEndpoint, 'route'=>$route, 'report'=>null, 'visitorIp'=>$visitorIp];
+if (!$route && $requestedRoute !== null) {
     http_response_code(404);
     $pageState['error']=Language::text('Ongeldige deellink.',$language);
 }
 if ($route && $route['id'] !== '') {
-    $saved=(new Reports())->load($route);
+    $saved=(new Reports($diagnosticsSite))->load($route);
     if ($saved) {
         $pageState['report']=Language::report(['target'=>$saved['target'],'measured'=>$saved['measured'],'shared'=>true]+$saved['report'],$language);
     } else {
@@ -101,7 +112,7 @@ if ($route && $route['id'] !== '') {
     }
 }
 $nonce=base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data: https://microscience.nl; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data: https://microscience.nl; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!doctype html>
@@ -139,7 +150,7 @@ header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom
 </style>
 </head>
 <body>
-<header><div class="shell top"><div class="brand"><img src="https://microscience.nl/wp-content/uploads/microscience/microscience.svg" alt="Microscience"></div><div class="top-links"><a class="source" href="<?= $language === 'en' ? '?lang=nl' : '?lang=en' ?>" lang="<?= $language === 'en' ? 'nl' : 'en' ?>"><?= $language === 'en' ? 'Nederlands' : 'English' ?></a><a class="source" href="https://github.com/dzaal/diagnose-tools"><?= $label('Broncode op GitHub') ?></a></div></div></header>
+<header><div class="shell top"><div class="brand"><img src="https://microscience.nl/wp-content/uploads/microscience/microscience.svg" alt="Microscience"></div><div class="top-links"><a class="source" href="<?= esc_url($languageUrl) ?>" lang="<?= $language === 'en' ? 'nl' : 'en' ?>"><?= $language === 'en' ? 'Nederlands' : 'English' ?></a><a class="source" href="https://github.com/dzaal/diagnose-tools/tree/wordpress-plugin" target="_blank" rel="noopener"><?= $label('Broncode op GitHub') ?></a></div></div></header>
 <main class="shell">
 <h1><?= $label('Diagnosetools') ?></h1>
 <p class="lead"><?= $label('Onderzoek DNS, domeinregistratie, certificaten, e-mail of de laadtijd van een webpagina.') ?></p>
@@ -427,7 +438,7 @@ function shareControls(data){
  const button=element('button',data.shared?t("Kopieer deellink"):t("Deel rapport"));button.type='button';
  const link=element('input');link.type='url';link.readOnly=true;link.hidden=true;link.setAttribute('aria-label',t("Deellink"));
  const note=element('p',data.shared?t("Opgeslagen meting"):t("De link opent deze meting en blijft zeven dagen geldig."),'hint');note.setAttribute('aria-live','polite');
- let url=data.shared?location.origin+location.pathname:'';
+ let url=data.shared?location.origin+location.pathname+location.search:'';
  button.addEventListener('click',async()=>{
   button.disabled=true;
   try{

@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+namespace Microscience\Diagnostics;
+
+defined('ABSPATH') || exit;
+
 final class Language
 {
     const EN = [

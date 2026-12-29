@@ -1,6 +1,12 @@
 <?php
 declare(strict_types=1);
 
+namespace Microscience\Diagnostics;
+
+use RuntimeException;
+
+defined('ABSPATH') || exit;
+
 /**
  * Loads one page in headless Chromium, as a visitor's browser does: every request with its timing, and a picture.
  * The browser has no direct way to the network. It goes through a small proxy in this class, that only connects to

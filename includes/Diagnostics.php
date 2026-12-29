@@ -1,6 +1,16 @@
 <?php
 declare(strict_types=1);
 
+namespace Microscience\Diagnostics;
+
+use DOMDocument;
+use DOMXPath;
+use InvalidArgumentException;
+use RuntimeException;
+use Throwable;
+
+defined('ABSPATH') || exit;
+
 final class Diagnostics
 {
     private array $dnsCache = [];

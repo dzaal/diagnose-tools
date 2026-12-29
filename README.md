@@ -1,24 +1,38 @@
-# Diagnose Tools
+# Microscience Diagnostics for WordPress
 
-Openbare, zelfstandige diagnosetools van Microscience. PHP 8.2 of nieuwer met cURL, OpenSSL en DOM. Intl ondersteunt domeinnamen met diakrieten.
+A self-hosted WordPress edition of the [Microscience diagnostic console](https://status.microscience.nl/diagnostics/). Measurements run from the WordPress host. The console is available in English and Dutch.
 
-```sh
-php -S 127.0.0.1:8080 index.php
-```
+[Download the WordPress plugin ZIP](https://github.com/dzaal/diagnose-tools/archive/refs/heads/wordpress-plugin.zip)
 
-- DNS toont A, AAAA, CNAME, NS, SOA, MX, TXT, CAA, HTTPS, DS en DNSKEY via Cloudflare en Google, elke resolver in een eigen tab. Records staan per type op oplopende TTL. De SPF-controle signaleert syntaxisfouten en dubbele records. Geneste DNS-opvragingen worden niet doorgerekend.
-- IP Lookup toont openbare IPv4- en IPv6-netwerkgegevens via IPinfo. Met geconfigureerde ipapi.is-toegang toont het ook netwerkprefix, netwerkhouder en signalen voor onder andere datacenter, VPN, proxy, Tor en misbruik.
-- WHOIS toont publieke registratiegegevens via IANA RDAP en gebruikt indien nodig de WHOIS-server van de registry. Persoonlijke contactvelden worden niet getoond.
-- SSL/TLS toont of het certificaat wordt vertrouwd, de resterende dagen, namen, sleutel, keten (met PEM), CAA en welke TLS-versies aanstaan. IPv4 en IPv6 met hetzelfde certificaat staan in één rapport. Intrekking wordt niet gecontroleerd.
-- DMARC controleert het expliciete domeinrecord, beleid, syntaxis, dubbele records en externe autorisatie.
-- SMTP controleert MX, PTR, banner, verbindingstijd, EHLO en STARTTLS. Er worden geen berichten verstuurd.
-- Paginatest zet zelf https:// voor een domeinnaam en laadt de pagina in Chromium: schermafbeelding, laadtijd, verbeterpunten en een waterval per request. JavaScript wordt alleen uitgevoerd voor websites op de eigen server. De browser bereikt via een eigen proxy alleen publieke adressen op poort 80 en 443. Zonder Chromium op Linux haalt de test alleen het document en de bronnen uit HTML en CSS op.
+## Install
 
-De probes werken met publieke DNS en vastgezette publieke IP-adressen, vaste protocollen, time-outs en download- en requestlimieten. De openbare interface biedt geen open-relayprobe. Een meting geeft het perspectief van de server waarop deze tool draait.
+1. In WordPress, open **Plugins → Add New Plugin → Upload Plugin** and upload the ZIP.
+2. Activate **Microscience Diagnostics**.
+3. Open **Tools → Microscience Diagnostics**.
 
-Na een meting publiceert **Deel rapport** een momentopname met een link zoals /whois/example.com/<id>.
-Een deellink blijft zeven dagen geldig. Paginatestlinks bewaren timings, paden en de schermafbeelding en laten querystrings weg.
-Stel MICROSCIENCE_REPORT_DIR in op een schrijfbare map buiten de documentroot voor persistente opslag.
-Voor ipapi.is wijst MICROSCIENCE_IPAPI_DIR naar een besloten map buiten de documentroot met een server-side config.json met de velden key en daily_limit. Zonder ingestelde map wordt .diagnose-ipapi naast de documentroot gebruikt. De applicatie verstuurt de sleutel in de X-API-Key-header en bewaart de gerapporteerde velden per IP tot de volgende UTC-dag. Bewaar de map met modus 0700 en config.json met modus 0600. Vernieuw deze configuratie wanneer de sleutel wijzigt.
+The console is available to administrators by default. To let visitors run checks and open shared reports, enable public access in the Tools screen. Add the `[microscience_diagnostics]` shortcode to embed the console on a page. Visitors can also open the console in its own tab. Published reports expire after seven days and follow the site's access setting.
 
-De interface opent standaard in het Engels. De taalkeuze Nederlands geldt voor volgende bezoeken en gedeelde rapporten in dezelfde browser.
+## Tools
+
+| Tool | What it shows |
+| --- | --- |
+| DNS | Records, TTL, DNSSEC and SPF, with separate Cloudflare and Google results |
+| IP Lookup | Network, ASN, public metadata, approximate location and reverse DNS |
+| WHOIS | Public registration data through RDAP, with a registry WHOIS fallback |
+| SSL/TLS | Certificate validity, hostnames, chain, CAA and supported protocol versions |
+| DMARC | Published policy, syntax and external reporting authorisation |
+| SMTP | MX, PTR, connection timing, EHLO and STARTTLS |
+| Page test | Request timing, waterfall and improvement hints, plus a screenshot when Chromium is available |
+
+## Hosting
+
+- Requires PHP 8.2 or newer with cURL, DOM, OpenSSL and zlib. Intl adds support for internationalised domain names.
+- Probes use outbound DNS and network connections to public services. DNS uses Cloudflare and Google. IP Lookup uses IPinfo and optionally ipapi.is. The interactive location map uses OpenStreetMap.
+- On Linux, supported Chromium installations enable the browser-based page test. JavaScript runs only for sites hosted on the same server. Other setups use the PHP page and resource checks.
+- Set `MICROSCIENCE_REPORT_DIR` to a writable private directory outside the web root for persistent reports. By default, the plugin uses the host's temporary directory. The plugin creates a separate report subdirectory per WordPress site.
+- For optional ipapi.is enrichment, set `MICROSCIENCE_IPAPI_DIR` to a private directory with a server-side `config.json` containing `key` and `daily_limit`. Restrict access to the WordPress PHP process.
+- Exclude URLs with the `microscience_diagnostics` query parameter from any server or CDN page cache. Shared report links include a snapshot of the result. Share only information you intend others to see.
+
+The WordPress package is maintained on this branch. The [standalone PHP edition](https://github.com/dzaal/diagnose-tools/tree/main) is on `main`.
+
+Standalone source revision for this package is [`3d2e778`](https://github.com/dzaal/diagnose-tools/commit/3d2e778c3b464c173c3a159133ad771fe8469f48).
