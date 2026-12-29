@@ -448,7 +448,10 @@ function render(data){
  }
  if(data.draft||data.shared)result.append(shareControls(data));
  else if('draft' in data)result.append(element('p',t("Delen is tijdelijk niet beschikbaar voor deze meting."),'hint'));
- const table=resultTable(data.columns,data.rows);result.append(...(data.requests?[pageReport(data)]:data.certs?tlsReport(data):data.groups?groupTabs('Resolver',data.groups,g=>resultTable(data.columns,g.rows),group,n=>{group=n;}):[table]));
+ if(data.requests)result.append(pageReport(data));
+ else if(data.certs)result.append(tlsReport(data));
+ else if(data.groups)result.append(groupTabs('Resolver',data.groups,g=>resultTable(data.columns,g.rows),group,n=>{group=n;}));
+ else result.append(resultTable(data.columns,data.rows));
  if(data.title==='IP Lookup' && Array.isArray(data.rows)){
   const coordinate=data.rows.find(row=>Array.isArray(row)&&row[0]==='Coördinaten'&&typeof row[1]==='string')?.[1]||'';
   const match=coordinate.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
