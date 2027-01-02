@@ -5,37 +5,49 @@ declare(strict_types=1);
  * Loads one page in headless Chromium, as a visitor's browser does: every request with its timing, and a picture.
  * The browser has no direct way to the network. It goes through a small proxy in this class, that only connects to
  * public addresses on port 80 and 443. So a page can not show anything of the server's own network.
+ *
+ * How it works: start() opens the proxy and starts the browser, measure() gives it commands over two pipes (the DevTools
+ * protocol: JSON messages that end with a zero byte), pump() keeps browser and proxy going, event() collects what the browser
+ * reports about each request, and stop() ends the browser and removes its folder.
+ *
+ * Needs Linux, proc_open and one of BROWSERS. Without them run() returns null and Diagnostics::crawl() does a simpler test.
+ * On a server with RootPatrol the browser can be installed in Settings › Uptime monitor › Screenshots of outages.
  */
 final class PageTest
 {
+    /** The first of these that exists is used */
     private const BROWSERS = ['/usr/lib64/chromium-browser/headless_shell', '/usr/bin/chromium-headless-shell', '/usr/lib/chromium/headless_shell', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
     private const WIDTH = 1280, HEIGHT = 800;
+    /** Limits of one test: bytes received, requests, open connections, and bytes waiting per connection */
     private const MAX_BYTES = 40_000_000, MAX_REQUESTS = 400, MAX_LINKS = 250, BUFFER = 262_144;
 
+    // The browser and the proxy
     /** @var resource|null */ private $process = null;
     /** @var resource */ private $in;
     /** @var resource */ private $out;
     /** @var resource */ private $proxy;
-    private string $sending = '';
-    private string $receiving = '';
+    private string $sending = '';      // commands that still have to go to the browser
+    private string $receiving = '';    // the beginning of a message that is not complete yet
     private int $lastId = 0;
-    private array $waiting = [];
+    private array $waiting = [];       // command ids whose answer is wanted
     private array $answers = [];
-    private bool $gone = false;
-    private array $links = [];
-    private array $addresses = [];
-    private array $refused = [];
+    private bool $gone = false;        // the browser stopped
+    private array $links = [];         // connections of the browser through the proxy
+    private array $addresses = [];     // host => checked public addresses
+    private array $refused = [];       // host:port => why the proxy did not connect
     private int $bytes = 0;
     private float $deadline;
 
-    private string $session = '';
-    private string $frame = '';
+    // The measurement
+    private string $session = '';      // the browser's id of the tab
+    private string $frame = '';        // the page itself, not a frame in it
     private bool $recording = false;
-    private array $requests = [];
-    private array $open = [];
-    private array $moments = [];
-    private bool $leftServer = false;
+    private array $requests = [];      // every request, in the order it was made
+    private array $open = [];          // requests that are not finished: browser id => place in $requests
+    private array $moments = [];       // name of a loading step => when the page reached it
+    private bool $leftServer = false;  // the page went to a website elsewhere: again, without scripts
 
+    /** $folder: of this one browser. $scripts: whether the page may run JavaScript. $seconds: for the whole test */
     private function __construct(private readonly string $folder, private readonly bool $scripts, float $seconds)
     {
         $this->deadline = microtime(true) + $seconds;
@@ -91,6 +103,7 @@ final class PageTest
         return $ips;
     }
 
+    /** One question to a public resolver over HTTPS; $code is the DNS number of the type */
     private static function resolve(string $host, string $type, int $code): array
     {
         static $c = null; // one connection for all names of the page
@@ -104,6 +117,7 @@ final class PageTest
         return [];
     }
 
+    /** Removes a folder with everything in it; a link is removed, never followed */
     private static function remove(string $path): void
     {
         if (is_link($path) || !is_dir($path)) { @unlink($path); return; }
@@ -111,6 +125,10 @@ final class PageTest
         @rmdir($path);
     }
 
+    /**
+     * Starts the proxy and the browser; false when this server cannot do that. The browser gets an empty profile, no extensions,
+     * no way around the proxy, a low priority and a time limit of its own.
+     */
     private function start(): bool
     {
         if (!function_exists('proc_open') || DIRECTORY_SEPARATOR !== '/' || !@mkdir($this->folder, 0700)) return false;
@@ -135,6 +153,7 @@ final class PageTest
         return $this->ask('Browser.getVersion') !== null;
     }
 
+    /** Ends the browser, if need be by force, and removes its folder */
     private function stop(): void
     {
         foreach ($this->links as $link) $this->drop($link);
@@ -150,11 +169,13 @@ final class PageTest
         self::remove($this->folder);
     }
 
+    /** Seconds until the deadline, never below 0 */
     private function left(): float
     {
         return max(0.0, $this->deadline - microtime(true));
     }
 
+    /** Puts a command in line for the browser and returns its number; $session: the tab or frame it is for */
     private function send(string $method, array $params = [], string $session = ''): int
     {
         $message = ['id' => ++$this->lastId, 'method' => $method, 'params' => (object)$params];
@@ -163,6 +184,7 @@ final class PageTest
         return $this->lastId;
     }
 
+    /** A command and its result; null when the browser gives an error or no answer in time */
     private function ask(string $method, array $params = [], string $session = '', float $seconds = 6): ?array
     {
         $id = $this->send($method, $params, $session);
@@ -173,6 +195,7 @@ final class PageTest
         return isset($answer['result']) ? $answer['result'] : null;
     }
 
+    /** Loads the page: its requests, the loading steps and a picture. null: no usable browser. []: the page left this server (see run) */
     private function measure(string $url): ?array
     {
         if (!$this->start()) return null;
@@ -218,6 +241,7 @@ final class PageTest
             'scripts' => $this->scripts, 'complete' => $loaded && $this->bytes < self::MAX_BYTES && count($this->requests) < self::MAX_REQUESTS];
     }
 
+    /** The browser's error code as a sentence */
     private static function reason(string $error): string
     {
         return match (true) {
@@ -238,6 +262,7 @@ final class PageTest
         $this->send('Target.setAutoAttach', ['autoAttach' => true, 'waitForDebuggerOnStart' => true, 'flatten' => true], $session);
     }
 
+    /** One report of the browser: a new frame, a redirect, a dialog, a loading step or something about a request */
     private function event(string $method, array $p, string $session): void
     {
         $key = $session.'/'.($p['requestId'] ?? '');
@@ -297,6 +322,7 @@ final class PageTest
         return $this->refused[strtolower((string)($u['host'] ?? '')).':'.($u['port'] ?? (in_array(strtolower($u['scheme'] ?? ''), ['https', 'wss'], true) ? 443 : 80))] ?? '';
     }
 
+    /** The kind of a request as the report names it */
     private static function type(string $type, string $mime): string
     {
         return match (true) {
@@ -305,6 +331,7 @@ final class PageTest
         };
     }
 
+    /** The headers of an answer have arrived: status, type, protocol and timing of request $n */
     private function response(int $n, array $response, string $type): void
     {
         $r = &$this->requests[$n];
@@ -330,6 +357,7 @@ final class PageTest
         $r['headersAt'] = $t['requestTime'] + $t['receiveHeadersEnd'] / 1000;
     }
 
+    /** A request is complete, or failed: size and total time */
     private function finish(string $key, float $at, int $bytes): void
     {
         $r = &$this->requests[$this->open[$key]];
@@ -367,6 +395,7 @@ final class PageTest
         }
     }
 
+    /** Reads what the browser sent and handles every complete message */
     private function listen(): void
     {
         $data = (string)@fread($this->out, 1_048_576);
@@ -383,6 +412,7 @@ final class PageTest
         }
     }
 
+    /** Moves the data of one connection: browser → website and back. A new connection first goes through route() */
     private function serve(object $link, array $read, array $write): void
     {
         if (in_array($link->client, $read, true)) {
@@ -447,6 +477,7 @@ final class PageTest
         $link->up = $m[1].' '.$path.' '.$m[5]."\r\n".implode("\r\n", $keep)."\r\nConnection: close\r\n\r\n".$rest;
     }
 
+    /** Ends a connection on both sides */
     private function drop(object $link): void
     {
         unset($this->links[(int)$link->client]);

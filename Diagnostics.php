@@ -1,16 +1,40 @@
 <?php
 declare(strict_types=1);
 
+/**
+ * The measurements: DNS, WHOIS, SSL/TLS, DMARC, SMTP, IP lookup and the fallback of the page test.
+ *
+ * Every public method is one tool. It gets a checked name, address or URL and returns an array that index.php sends to the
+ * page as JSON: a title, columns and rows, or the parts of a richer report (certificates, requests).
+ *
+ * Rules all methods follow, because strangers decide what is asked here:
+ *  - Names are looked up at public resolvers (Cloudflare, then Google), never in the server's own DNS.
+ *  - A connection only goes to a public address, and to exactly the address that was checked (publicAddresses, fetch, socket).
+ *    So nobody can use these tools to look inside the server's own network.
+ *  - Every measurement has one deadline, and every answer a maximum size.
+ *  - Nothing is logged in anywhere, no mail is sent and nothing is changed.
+ *
+ * All texts are written in Dutch; Language.php translates them on the way out. InvalidArgumentException: the visitor typed
+ * something unusable. RuntimeException: the measurement failed. Both have a message that the visitor may read.
+ */
 final class Diagnostics
 {
+    /** Answers of the resolvers during this request, by "resolver/name/type" */
     private array $dnsCache = [];
+
+    /** Moment (microtime) at which every measurement stops */
     private float $deadline;
 
+    /** One object per request: the time starts here. 22 seconds stays under the usual limit of a web server (30). */
     public function __construct()
     {
         $this->deadline = microtime(true) + 22;
     }
 
+    /**
+     * A host name as it is used in DNS: lower case, without the last point, letters with accents as punycode.
+     * Anything else (an IP address, a single word, a URL) is refused.
+     */
     public static function host(string $input): string
     {
         $name = strtolower(rtrim(trim($input), '.'));
@@ -21,6 +45,10 @@ final class Diagnostics
         return $name;
     }
 
+    /**
+     * Whether an address is on the public internet: no private, local, reserved, documentation or tunnel address.
+     * The guard against requests into the own network; every connection passes it.
+     */
     public static function publicIp(string $ip): bool
     {
         if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) return false;
@@ -41,11 +69,16 @@ final class Diagnostics
             && !($a === 203 && $b === 0 && $c === 113);
     }
 
+    /** Seconds until the deadline, never below 0 */
     private function timeLeft(): float
     {
         return max(0, $this->deadline - microtime(true));
     }
 
+    /**
+     * One DNS question over HTTPS, as the decoded JSON answer. Status is null when the resolver gave no answer.
+     * The address of the resolver is fixed, so this works without DNS of its own.
+     */
     private function query(string $name, string $type, string $resolver = 'cloudflare'): array
     {
         $key = "$resolver/$name/$type";
@@ -63,11 +96,13 @@ final class Diagnostics
         return $this->dnsCache[$key] = is_array($data) && isset($data['Status']) ? $data : ['Status' => null, 'error' => 'Resolver gaf geen antwoord'];
     }
 
+    /** The records of one type (the DNS number of that type) out of an answer */
     private function records(array $result, int $type): array
     {
         return array_values(array_filter($result['Answer'] ?? [], static fn(array $rr): bool => ($rr['type'] ?? null) === $type));
     }
 
+    /** The IPv4 and IPv6 addresses of a name. One address that is not public is enough to refuse the whole name. */
     private function publicAddresses(string $host): array
     {
         $ips = [];
@@ -83,17 +118,20 @@ final class Diagnostics
         return array_values(array_unique($ips));
     }
 
+    /** The name of a DNS status code */
     private static function status(?int $status): string
     {
         return match($status) {0 => 'NOERROR', 2 => 'SERVFAIL', 3 => 'NXDOMAIN', 5 => 'REFUSED', null => 'Geen antwoord', default => (string)$status};
     }
 
 
+    /** Whether a TXT record is meant as SPF, also with a mistake in it such as "v = spf1" */
     private static function isSpf(string $text): bool
     {
         return (bool)preg_match('/\bv\s*=\s*spf1\b/i', $text);
     }
 
+    /** Whether the domain of an SPF term is valid; macros such as %{i} count as one label */
     private static function spfDomain(string $domain): bool
     {
         $expanded = preg_replace('/%(?:[%_-]|\{[slodipvh]\d*r?[.\-+,\/_=]*\})/i', 'x', $domain, -1, $macros);
@@ -107,6 +145,10 @@ final class Diagnostics
         return true;
     }
 
+    /**
+     * Checks the text of one SPF record (RFC 7208): ['errors' => [...], 'warnings' => [...]].
+     * Only the record itself: an include is not opened, so DNS lookups inside it are not counted.
+     */
     public static function spfSyntax(string $value): array
     {
         $errors = [];
@@ -180,6 +222,7 @@ final class Diagnostics
         return ['errors'=>array_values(array_unique($errors)), 'warnings'=>array_values(array_unique($warnings))];
     }
 
+    /** DNS records for the page, lowest TTL first, with the SPF check for each SPF record */
     private static function dnsRecords(array $rows, string $type): array
     {
         $records = [];
@@ -213,6 +256,7 @@ final class Diagnostics
         return $names;
     }
 
+    /** Tool DNS: all usual record types of a name, per resolver */
     public function dns(string $domain): array
     {
         $groups = [];
@@ -229,12 +273,14 @@ final class Diagnostics
             'groups'=>array_map(static fn(string $name): array => ['label'=>ucfirst($name), 'rows'=>$groups[$name]], array_keys($groups))];
     }
 
+    /** The text of a TXT record: the quoted parts put together */
     private static function txt(string $value): string
     {
         if (!preg_match_all('/"((?:[^"\\\\]|\\\\.)*)"/', $value, $m)) return trim($value);
         return implode('', array_map('stripcslashes', $m[1]));
     }
 
+    /** JSON from a registration service, following at most three redirects over HTTPS: [status, data, host that answered] */
     private function registrationJson(string $url, int $limit): array
     {
         for ($hop = 0; $hop < 4; $hop++) {
@@ -249,6 +295,7 @@ final class Diagnostics
         throw new RuntimeException('Te veel doorverwijzingen bij de registry.');
     }
 
+    /** The plain answer of a WHOIS server (port 43), at most 64 KB */
     private function whoisRequest(string $host, string $query): string
     {
         $host = self::host($host);
@@ -266,6 +313,7 @@ final class Diagnostics
         } finally { fclose($socket); }
     }
 
+    /** Table rows out of an RDAP answer. Contact details of persons are left out on purpose: only the registrar's name is shown. */
     public static function rdapRows(array $data): array
     {
         $rows = [['Domeinnaam', strtolower((string)($data['ldhName'] ?? '—'))]];
@@ -297,6 +345,10 @@ final class Diagnostics
         return $rows;
     }
 
+    /**
+     * Table rows out of the free text of an old WHOIS server. Only known fields: everything else, such as names of persons, is left out.
+     * [] when the text has no domain name, so "not found" texts are not taken for a registration.
+     */
     public static function legacyWhoisRows(string $reply): array
     {
         $rows = [];
@@ -340,6 +392,7 @@ final class Diagnostics
         return array_slice($rows, 0, 70);
     }
 
+    /** Tool WHOIS: registration details, by RDAP as IANA lists it and by the WHOIS server of the registry when there is no RDAP */
     public function whois(string $domain): array
     {
         $domain = self::host($domain);
@@ -385,6 +438,7 @@ final class Diagnostics
         return $base + ['rows'=>array_merge($rows,[['Bron','WHOIS · '.$registryHost]])];
     }
 
+    /** The tags of a DMARC record (RFC 7489) as name => value; an exception with the reason when the record is not valid */
     public static function dmarcTags(string $record): array
     {
         $tags = [];
@@ -412,6 +466,7 @@ final class Diagnostics
         return $tags;
     }
 
+    /** Tool DMARC: the record of the domain, its policy, and whether other domains accept the reports sent to them */
     public function dmarc(string $domain): array
     {
         $answer = $this->query('_dmarc.'.$domain,'TXT');
@@ -453,6 +508,10 @@ final class Diagnostics
         return ['title'=>'DMARC-rapport','columns'=>['Controle','Resultaat','Details'],'rows'=>$rows];
     }
 
+    /**
+     * An open TCP connection to one checked address.
+     * $verify: check the certificate when TLS is switched on later. $ciphers: only for testing old TLS versions.
+     */
     private function socket(string $host, string $ip, int $port, bool $verify, ?bool $verifyName = null, string $ciphers = '')
     {
         if ($this->timeLeft() < .25) throw new RuntimeException('Tijdslimiet bereikt.');
@@ -472,6 +531,7 @@ final class Diagnostics
         return (string)(is_array($value) ? reset($value) : $value);
     }
 
+    /** Whether a certificate is valid for a name; *.example.com covers one level */
     private static function nameMatches(string $host, array $names): bool
     {
         foreach ($names as $name) {
@@ -577,6 +637,7 @@ final class Diagnostics
         return ['name' => '', 'records' => []];
     }
 
+    /** Tool SSL/TLS: the certificate on at most three addresses, the TLS versions the server accepts, and the CAA records */
     public function tls(string $host): array
     {
         $start = microtime(true);
@@ -607,6 +668,7 @@ final class Diagnostics
             'seconds'=>round(microtime(true)-$start,2),'note'=>'Niet gecontroleerd: intrekking van het certificaat (CRL/OCSP) en post-quantum-sleuteluitwisseling.'];
     }
 
+    /** One answer of a mail server: [code, lines]; code 0 when it was not complete */
     private function smtpReply($s): array
     {
         $lines = [];
@@ -621,12 +683,14 @@ final class Diagnostics
         return [0,$lines];
     }
 
+    /** Sends one command and gives the answer, as smtpReply() */
     private function smtpCommand($s,string $command): array
     {
         fwrite($s,$command."\r\n");
         return $this->smtpReply($s);
     }
 
+    /** The name that reverse DNS gives for an address, or '' */
     private function ptr(string $ip): string
     {
         $reverse = str_contains($ip,':') ? implode('.',str_split(strrev(bin2hex(inet_pton($ip))))).'.ip6.arpa'
@@ -634,6 +698,7 @@ final class Diagnostics
         return strtolower(rtrim($this->records($this->query($reverse,'PTR'),12)[0]['data'] ?? '', '.'));
     }
 
+    /** Tool SMTP: the first two mail servers of a domain, up to and including STARTTLS. No sender, no recipient and no message are ever given. */
     public function smtp(string $domain): array
     {
         $mx = [];
@@ -703,6 +768,7 @@ final class Diagnostics
     }
 
 
+    /** A checked IPv4 or IPv6 address in its shortest form; [brackets] around IPv6 are allowed */
     public static function ipAddress(string $address): string
     {
         $address = trim($address);
@@ -711,6 +777,7 @@ final class Diagnostics
         return inet_ntop(inet_pton($address));
     }
 
+    /** Tool IP Lookup: network, place and reverse DNS of an address, from ipinfo.io and, when configured, ipapi.is */
     public function ipLookup(string $address): array
     {
         $ip = self::ipAddress($address);
@@ -752,6 +819,12 @@ final class Diagnostics
             'links'=>$links,'note'=>'Locatiegegevens zijn een schatting voor het IP-netwerk.'];
     }
 
+    /**
+     * Extra rows from ipapi.is, or [] without a key.
+     * The key is in config.json {"key": "...", "daily_limit": 10} in a folder outside the website: MICROSCIENCE_IPAPI_DIR, or
+     * .diagnose-ipapi next to the document root. usage.json there keeps the count and the answers of today, so an address is asked
+     * once a day at most and the limit of the account is never passed. The key never reaches the page.
+     */
     private function ipApiRows(string $ip): array
     {
         $docroot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
@@ -816,6 +889,7 @@ final class Diagnostics
         }
     }
 
+    /** Writes usage.json in one step: another request never reads half a file */
     private static function writeIpApiState(string $path,array $state): bool
     {
         $temp = @tempnam(dirname($path),'usage-');
@@ -828,6 +902,7 @@ final class Diagnostics
         }
     }
 
+    /** A checked address of a page: http or https on its usual port, a public name, no login in it. Without a scheme it becomes https. */
     public static function url(string $url): string
     {
         if (strlen($url) > 1400 || preg_match('/[\x00-\x20\x7f\\\\]/',$url)) throw new InvalidArgumentException('Vul een geldige HTTP- of HTTPS-URL in.');
@@ -839,6 +914,7 @@ final class Diagnostics
         return $u['scheme'].'://'.$host.($u['path'] ?? '/').(isset($u['query'])?'?'.$u['query']:'');
     }
 
+    /** The full address of a link in a page, seen from the page it is in */
     public static function relative(string $url,string $base): string
     {
         $url = trim(explode('#',$url,2)[0]);
@@ -859,6 +935,10 @@ final class Diagnostics
         return self::url($origin.implode('/',$clean).($query !== null?'?'.$query:''));
     }
 
+    /**
+     * One HTTP request without redirects, with its timing. The name is looked up first and the connection is fixed to that address:
+     * DNS that changes in between (DNS rebinding) cannot lead it to another server.
+     */
     private function fetch(string $url,int $limit,array $requestHeaders=[]): array
     {
         $u = parse_url(self::url($url));
@@ -893,6 +973,7 @@ final class Diagnostics
             'ttfb'=>$info['starttransfer_time'],'total'=>$info['total_time'],'protocol'=>match($info['http_version'] ?? 0) {CURL_HTTP_VERSION_1_0=>'http/1.0',CURL_HTTP_VERSION_1_1=>'http/1.1',3,4,5=>'h2',30,31=>'h3',default=>''},'error'=>$error];
     }
 
+    /** fetch(), following at most four redirects; every step is a result of its own */
     private function download(string $url,int $limit): array
     {
         $hops = [];
@@ -926,6 +1007,7 @@ final class Diagnostics
             'score' => $score, 'grade' => self::grade($score), 'advice' => $advice, 'note' => $note];
     }
 
+    /** A score of 0 to 100 as a letter */
     private static function grade(int $score): string
     {
         return match (true) {$score >= 90 => 'A', $score >= 80 => 'B', $score >= 70 => 'C', $score >= 60 => 'D', $score >= 50 => 'E', default => 'F'};
@@ -990,6 +1072,7 @@ final class Diagnostics
         return $list;
     }
 
+    /** The page test without a browser: the document and at most 34 files that its HTML and CSS name. Scripts are not run. */
     private function crawl(string $url): array
     {
         $start=microtime(true);

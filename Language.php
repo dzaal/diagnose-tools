@@ -1,8 +1,16 @@
 <?php
 declare(strict_types=1);
 
+/**
+ * Dutch and English.
+ *
+ * The texts in the code are Dutch and are their own key. EN has the English text for each of them; a text that is not in it is
+ * shown in Dutch. So a new text only needs one new line in EN. The page's script uses the same list (pageState.strings in index.php).
+ * English is the default, or Dutch when the status pages are set to Dutch; the choice of a visitor is kept in the cookie diag_language.
+ */
 final class Language
 {
+    /** Dutch text => English text */
     const EN = [
         'Diagnosetools' => 'Diagnostics',
         'Broncode op GitHub' => 'Source on GitHub',
@@ -244,16 +252,19 @@ final class Language
         ' De limiet voor tijd of aantal requests is bereikt.' => ' The time or request limit was reached.',
     ];
 
-    public static function choose(array $query,array $cookies): string
+    /** The language of this request: ?lang=en or ?lang=nl (kept in a cookie for a year), else the cookie, else $default (Site::language) */
+    public static function choose(array $query,array $cookies,string $default='en'): string
     {
         $requested = $query['lang'] ?? null;
         if (in_array($requested, ['en','nl'], true)) {
             setcookie('diag_language',$requested,['expires'=>time()+31536000,'path'=>'/','secure'=>(($_SERVER['HTTPS'] ?? '')==='on'),'httponly'=>true,'samesite'=>'Lax']);
             return $requested;
         }
-        return ($cookies['diag_language'] ?? null)==='nl' ? 'nl' : 'en';
+        $kept = $cookies['diag_language'] ?? null;
+        return in_array($kept,['en','nl'],true) ? $kept : $default;
     }
 
+    /** One text in the chosen language. Sentences with a number or a name in them are recognised by the patterns below. */
     public static function text(string $value,string $language): string
     {
         if ($language==='nl') return $value;
@@ -284,6 +295,7 @@ final class Language
         return $value;
     }
 
+    /** A whole report in the chosen language. What came from outside (names, addresses, certificates) is left as it is. */
     public static function report(array $data,string $language): array
     {
         if ($language==='nl') return $data;

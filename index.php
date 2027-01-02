@@ -1,28 +1,59 @@
 <?php
+/**
+ * Diagnose Tools: DNS, WHOIS, SSL/TLS, DMARC, SMTP, page test and IP lookup on one page.
+ * https://github.com/dzaal/diagnose-tools · on a RootPatrol status website this folder is placed by RootPatrol and replaced on
+ * every update: changes made here are lost.
+ *
+ * This file answers every request:
+ *   GET  /diagnostics/                 the page with the form (also as the front page of the status website)
+ *   GET  /dns/example.com              the page with that name filled in
+ *   GET  /dns/example.com/<id>         a shared report; also /ssl /dmarc /smtp /whois /paginatest /ip
+ *   POST {"tool": …, "target": …}      runs one measurement and answers in JSON
+ *   POST {"action": "share", "draft"}  makes the link of a finished measurement
+ *   ?lang=nl, ?lang=en                 chooses the language
+ *
+ * The other files: Diagnostics.php (the measurements), PageTest.php (the browser of the page test), Reports.php (shared
+ * reports), Language.php (Dutch and English), Site.php (host name, name and logo).
+ *
+ * The page itself is one file without libraries: PHP on top, then the styles, the HTML and the script that draws the reports.
+ * Everything a measurement returns is put in the page as text, never as HTML.
+ */
 declare(strict_types=1);
 
+// The classes use PHP 8.2; an older version would stop with an error halfway
+if (PHP_VERSION_ID < 80200 || !extension_loaded('curl') || !extension_loaded('openssl')) { http_response_code(503); exit('Diagnose Tools needs PHP 8.2 or newer with cURL and OpenSSL.'); }
+
+require __DIR__.'/Site.php';
+// Only on the status website itself, and only while the tools are switched on in RootPatrol
+if (!Site::open((string)($_SERVER['HTTP_HOST'] ?? ''))) { http_response_code(404); exit; }
 require __DIR__.'/Diagnostics.php';
 require __DIR__.'/Reports.php';
 require __DIR__.'/Language.php';
 
-$language=Language::choose($_GET,$_COOKIE);
+$language=Language::choose($_GET,$_COOKIE,Site::language());
 header('Content-Language: '.$language);
 $label=static fn(string $text): string=>htmlspecialchars(Language::text($text,$language),ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8');
 require __DIR__.'/PageTest.php';
+
+$brand=Site::brand();
 
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
 header('X-Robots-Tag: noindex');
 
+/** The folder for the request counter and for the browser's temporary files */
 function workFolder(): string
 {
-    $folder = sys_get_temp_dir().'/microscience-diagnose-'.substr(hash('sha256',__DIR__),0,16);
-    if ((!is_dir($folder) && !@mkdir($folder,0700) && !is_dir($folder)) || is_link($folder)) throw new RuntimeException('De werkmap is niet beschikbaar.');
-    return $folder;
+    $folder = Site::privateFolder('microscience-diagnose');
+    if ($folder === null && ($data = Site::dataFolder()) !== null && Site::own($data)) $folder = $data;
+    return $folder ?? throw new RuntimeException('De werkmap is niet beschikbaar.');
 }
 
-/** A page test costs more than a lookup: it starts a browser */
+/**
+ * Counts this request and says whether it may go on: 12 points a minute for one visitor, 36 for everybody together.
+ * A lookup costs 1 point, a page test 2: it starts a browser. Addresses are only kept as a hash, for a minute.
+ */
 function allowedRequest(int $cost): bool
 {
     $folder = workFolder();
@@ -43,9 +74,11 @@ function allowedRequest(int $cost): bool
     } finally { fclose($fp); }
 }
 
+// ── A measurement or a new link: the answer is JSON ──
 if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
     header('Content-Type: application/json; charset=utf-8');
     try {
+        // Only the form on this page: another website cannot let its visitors measure here
         if (($_SERVER['HTTP_SEC_FETCH_SITE'] ?? '')==='cross-site' || !str_starts_with(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')),'application/json')) {
             http_response_code(415);
             throw new InvalidArgumentException('Gebruik het diagnoseformulier.');
@@ -59,6 +92,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
         }
         if (!is_array($input) || !is_string($input['target']??null) || !is_string($input['tool']??null)) throw new InvalidArgumentException('Vul een domeinnaam of URL in.');
         if (!in_array($input['tool'],['dns','tls','dmarc','smtp','page','whois','ip'],true)) throw new InvalidArgumentException('Kies een diagnosetool.');
+        // From here on $target is a checked name, address or URL
         $target=match($input['tool']) {
             'page'=>Diagnostics::url(trim($input['target'])),
             'ip'=>Diagnostics::ipAddress($input['target']),
@@ -81,12 +115,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '')==='POST') {
     exit;
 }
 if (($_SERVER['REQUEST_METHOD']??'GET')!=='GET' && ($_SERVER['REQUEST_METHOD']??'')!=='HEAD') { http_response_code(405); exit; }
+// ── The page ──
+// report_route: a web server that rewrites /dns/… itself can give the address in this parameter
 $requestPath = parse_url((string)($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
 $routedPath = is_string($_GET['report_route'] ?? null) ? $_GET['report_route'] : $requestPath;
 $route = is_string($routedPath) ? Reports::route($routedPath) : null;
 $scriptPath = (string)($_SERVER['SCRIPT_NAME'] ?? '');
 $visitorIp = filter_var((string)($_SERVER['REMOTE_ADDR'] ?? ''), FILTER_VALIDATE_IP) ?: '';
-$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>str_ends_with($scriptPath,'/index.php') ? $scriptPath : '/', 'route'=>$route, 'report'=>null, 'visitorIp'=>$visitorIp];
+// Where the script sends its requests: this file. When another file includes it (the front page of the status website), its own address
+$endpoint = realpath((string)($_SERVER['SCRIPT_FILENAME'] ?? '')) !== __FILE__ ? '/'.basename(__DIR__).'/index.php' : (str_ends_with($scriptPath,'/index.php') ? $scriptPath : '/');
+// Everything the script needs to know; strings has the translations
+$pageState = ['language'=>$language,'strings'=>$language==='en'?Language::EN:[],'endpoint'=>$endpoint, 'route'=>$route, 'report'=>null, 'visitorIp'=>$visitorIp];
 if (!$route && is_string($routedPath) && preg_match('~^/(?:diagnostics/)?(?:dns|ssl|dmarc|smtp|whois|paginatest|ip)/~D',$routedPath)) {
     http_response_code(404);
     $pageState['error']=Language::text('Ongeldige deellink.',$language);
@@ -100,8 +139,10 @@ if ($route && $route['id'] !== '') {
         $pageState['error']=Language::text('Dit gedeelde rapport is verlopen of niet beschikbaar.',$language);
     }
 }
+// Only the script and styles of this page run. Pictures: the logo and the screenshot of a page test; frames: the map of an IP address
 $nonce=base64_encode(random_bytes(18));
-header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data: https://microscience.nl; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+$logoHost=preg_match('~^https://[a-z0-9.-]+~',$brand['logo'],$m)?' '.$m[0]:'';
+header("Content-Security-Policy: default-src 'none'; script-src 'nonce-$nonce'; style-src 'nonce-$nonce'; connect-src 'self'; img-src data:$logoHost; frame-src https://www.openstreetmap.org https://openstreetmap.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
 header('Content-Type: text/html; charset=utf-8');
 ?>
 <!doctype html>
@@ -109,7 +150,7 @@ header('Content-Type: text/html; charset=utf-8');
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title><?= $label('Diagnosetools') ?> · Microscience</title>
+<title><?= $label('Diagnosetools') ?> · <?= htmlspecialchars($brand['name']!==''?$brand['name']:'RootPatrol',ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8') ?></title>
 <style nonce="<?= $nonce ?>">
 :root{color-scheme:light;--paper:#edf5f5;--sheet:#fff;--ink:#10243f;--muted:#52647c;--line:#d5dfec;--blue:#1749a8;--teal:#16867f;--light:#e9f1ff;--green:#006646;--red:#a0222c;--orange:#875101}
 *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:var(--blue)}.shell{width:min(1160px,100% - 48px);margin:auto}header{border-bottom:1px solid var(--line);background:var(--sheet)}.top{min-height:72px;display:flex;align-items:center;justify-content:space-between;gap:12px}.brand{display:flex;align-items:center;gap:12px;font-weight:720;letter-spacing:-.03em}.mark{width:26px;height:26px;border:2px solid var(--blue);border-radius:8px;display:grid;place-items:center}.mark:after{content:"";width:10px;height:10px;background:var(--blue);border-radius:4px;box-shadow:4px 4px 0 #c0d2f6}.source{font-size:.875rem;text-decoration:none}.source:hover{text-decoration:underline}main{padding:60px 0 64px}h1{font-size:clamp(2.5rem,5vw,4.6rem);line-height:1;letter-spacing:-.065em;margin:0 0 12px}h2{font-size:1.55rem;letter-spacing:-.035em;margin:0}.lead{color:var(--muted);max-width:60ch;margin:0 0 36px}.surface{background:var(--sheet);border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 34px #142b5710;overflow:hidden}.tabs{display:flex;flex-wrap:wrap;gap:0;padding:0 22px;border-bottom:1px solid var(--line)}.tabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:var(--muted);padding:16px 15px 13px;font:inherit;font-weight:650;cursor:pointer}.tabs button[aria-pressed=true]{border-bottom-color:var(--blue);color:var(--blue)}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--blue);outline-offset:3px}.subtabs{display:flex;flex-wrap:wrap;margin-top:14px;border-bottom:1px solid var(--line)}.subtabs button{border:0;border-bottom:3px solid transparent;background:transparent;color:var(--muted);padding:10px 15px 8px;font:inherit;font-weight:650;cursor:pointer}.subtabs button[aria-selected=true]{border-bottom-color:var(--blue);color:var(--blue)}form{padding:24px}.form-line{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:start}label{display:block;font-weight:650;margin-bottom:8px}input{width:100%;min-width:0;padding:13px 15px;border:1px solid #aebed4;border-radius:8px;background:#fcfdff;color:var(--ink);font:inherit}.submit{background:var(--blue);color:#fff;border:1px solid var(--blue);border-radius:8px;padding:13px 20px;font:inherit;font-weight:700;cursor:pointer}.submit:disabled{opacity:.62;cursor:wait}.hint{color:var(--muted);font-size:.91rem;margin:10px 0 0}#status{min-height:1.5em;margin:20px 0 0;color:var(--muted)}#status.error{color:var(--red)}#result{margin-top:24px}.result-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}.target{font-size:.9rem;overflow-wrap:anywhere;color:var(--muted);font-family:ui-monospace,Consolas,monospace}.table-wrap{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--sheet);margin:14px 0}.table-wrap table{border-collapse:collapse;width:100%;font-size:.88rem}.table-wrap th{color:#314861;background:#eaf0f8}.table-wrap th,.table-wrap td{text-align:left;padding:10px 13px;border-bottom:1px solid var(--line);vertical-align:top}.table-wrap td{white-space:pre-wrap;overflow-wrap:anywhere;min-width:95px}.table-wrap td:last-child{min-width:200px}.report{margin:14px 0}.report-top{padding:18px 22px;background:#eaf0f8;border-bottom:1px solid var(--line)}.report-top p{margin:0}.report-top .verdict{font-size:1.2rem;font-weight:650;overflow-wrap:anywhere}.report-top .meta{color:var(--muted);font-size:.86rem;overflow-wrap:anywhere}
@@ -132,14 +173,14 @@ header('Content-Type: text/html; charset=utf-8');
 .dns-records{display:grid;gap:8px;white-space:normal}.dns-record{display:grid;grid-template-columns:12ch minmax(0,1fr);gap:10px;align-items:start}.dns-record+.dns-record{padding-top:8px;border-top:1px solid var(--line)}.dns-ttl{display:block;width:12ch;white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;color:var(--muted)}.dns-data{min-width:0}.dns-owner,.dns-value{display:block;overflow-wrap:anywhere;white-space:pre-wrap}.dns-owner{color:var(--muted);font-size:.77rem}.dns-value{font-family:ui-monospace,Consolas,monospace}.dns-spf{margin-top:5px;font-size:.81rem}.dns-spf ul{margin:3px 0 0;padding-left:17px}
 .share-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0}.share-row button{border:1px solid var(--blue);border-radius:8px;background:var(--sheet);color:var(--blue);padding:7px 12px;font:inherit;font-weight:650;cursor:pointer}.share-row button:disabled{opacity:.6;cursor:wait}.share-row input{width:min(100%,36rem);padding:7px 9px;font-size:.85rem}.share-row p{margin:0}.share-row .hint{font-size:.84rem}.measured{font-size:.84rem;color:var(--muted);margin:7px 0 0}
 .top-links{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:4px 16px}
-/* Microscience visual layer */
+/* The visual layer: colours and shapes over the plain styles above */
 .ip-map{margin-top:18px;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--light)}.ip-map>div{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#eaf0f8}.ip-map h3{margin:0;font-size:1rem}.ip-map a{font-size:.84rem;font-weight:650}.ip-map iframe{display:block;width:50%;height:330px;margin-left:auto;border:0}.ip-map p{margin:0;padding:9px 16px;color:var(--muted);font-size:.84rem;text-align:right}@media(max-width:820px){.ip-map iframe{width:100%}.ip-map p{text-align:left}}
 body{background:radial-gradient(circle at 8% 8%,#d6f1ea 0 12%,transparent 30%),radial-gradient(circle at 94% 18%,#e4dcff 0 8%,transparent 28%),var(--paper)}
-header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom-color:#c9dce0}.top{min-height:82px}.brand img{width:174px;height:auto;display:block}.source{padding:7px 10px;border-radius:999px;background:#eef5ff}.source:hover{background:#dff4ef}.surface{border-radius:22px;border-color:#c9dce0;box-shadow:0 18px 50px #10243f18}.tabs{background:linear-gradient(90deg,#eef8f7,#f5f0ff)}.tabs button[aria-pressed=true]{color:var(--teal);border-bottom-color:var(--teal)}.submit{background:linear-gradient(135deg,#1749a8,#16867f);border:0;box-shadow:0 8px 18px #16867f35}
+header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom-color:#c9dce0}.top{min-height:82px}.brand{min-width:0;font-size:1.25rem}.brand span{overflow-wrap:anywhere}.brand img{width:174px;max-height:56px;object-fit:contain;object-position:left center;display:block}.brand img.mini{width:auto;max-width:150px;max-height:44px}@media(max-width:620px){.top{flex-wrap:wrap;min-height:0;padding:12px 0}.brand{flex:1 1 210px;font-size:1.05rem;gap:10px}.brand img.mini{max-width:120px;max-height:34px}.top-links{flex-wrap:nowrap;margin-left:-10px}}.source{padding:7px 10px;border-radius:999px;background:#eef5ff}.source:hover{background:#dff4ef}.surface{border-radius:22px;border-color:#c9dce0;box-shadow:0 18px 50px #10243f18}.tabs{background:linear-gradient(90deg,#eef8f7,#f5f0ff)}.tabs button[aria-pressed=true]{color:var(--teal);border-bottom-color:var(--teal)}.submit{background:linear-gradient(135deg,#1749a8,#16867f);border:0;box-shadow:0 8px 18px #16867f35}
 </style>
 </head>
 <body>
-<header><div class="shell top"><div class="brand"><img src="https://microscience.nl/wp-content/uploads/microscience/microscience.svg" alt="Microscience"></div><div class="top-links"><a class="source" href="<?= $language === 'en' ? '?lang=nl' : '?lang=en' ?>" lang="<?= $language === 'en' ? 'nl' : 'en' ?>"><?= $language === 'en' ? 'Nederlands' : 'English' ?></a><a class="source" href="https://github.com/dzaal/diagnose-tools"><?= $label('Broncode op GitHub') ?></a></div></div></header>
+<header><div class="shell top"><div class="brand"><?php if ($brand['logo']!==''): ?><img<?= $brand['both']?' class="mini"':'' ?> src="<?= htmlspecialchars($brand['logo'],ENT_QUOTES) ?>" alt="<?= $brand['both']?'':htmlspecialchars($brand['name'],ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8') ?>"><?php endif; if ($brand['both']): ?><span><?= htmlspecialchars($brand['name'],ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8') ?></span><?php endif; ?></div><div class="top-links"><a class="source" href="<?= $language === 'en' ? '?lang=nl' : '?lang=en' ?>" lang="<?= $language === 'en' ? 'nl' : 'en' ?>"><?= $language === 'en' ? 'Nederlands' : 'English' ?></a><a class="source" href="https://github.com/dzaal/diagnose-tools"><?= $label('Broncode op GitHub') ?></a></div></div></header>
 <main class="shell">
 <h1><?= $label('Diagnosetools') ?></h1>
 <p class="lead"><?= $label('Onderzoek DNS, domeinregistratie, certificaten, e-mail of de laadtijd van een webpagina.') ?></p>
@@ -164,9 +205,11 @@ header{background:rgba(255,255,255,.82);backdrop-filter:blur(16px);border-bottom
 </main>
 <script nonce="<?= $nonce ?>">
 'use strict';
+// The state from PHP (see $pageState above) and the translation of a text
 const pageState=<?= json_encode($pageState,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_INVALID_UTF8_SUBSTITUTE) ?>;
 const t=key=>pageState.strings[key]??key;
 const locale=pageState.language==='nl'?'nl-NL':'en-GB';
+// Per tool: the text of the button and the explanation under the field
 const tools={
  ip:[t("Zoek IP-adres"),t("Bekijk publieke netwerkgegevens, ASN, locatie en reverse DNS.")],
  whois:[t("Zoek registratiegegevens"),t("Vul het geregistreerde domein in voor registrar, status, registratiedatums, nameservers en DNSSEC.")],
@@ -178,8 +221,10 @@ const tools={
 };
 const byId=id=>document.getElementById(id);
 const result=byId('result'),status=byId('status'),target=byId('target'),submit=byId('submit');
+// tool: the chosen one. active: the running request. group: the tab chosen in the last report, kept for the next
 const tabs=[...document.querySelectorAll('[data-type]')];
 let tool='dns',active=null,group=0;
+// A new element with text and a class. Text is always text: nothing from a measurement can become HTML
 function element(tag,text,cls){
  const node=document.createElement(tag);
  if(text!==undefined)node.textContent=String(text);
@@ -193,7 +238,9 @@ function tidyTarget(){
  if(value.includes('://')){try{target.value=new URL(value).hostname;}catch{}}
 }
 target.addEventListener('change',tidyTarget);
+// Keeps tool and name in the address (#dns/example.com), so the page can be bookmarked and reloaded
 function updateToolSlug(){const value=target.value.trim();history.replaceState(null,'','#'+tool+(value?'/'+encodeURIComponent(value):''));}
+// Chooses a tool: stops a running measurement and changes the field, the button and the explanation
 function select(name,focus){
  if(active)active.abort();
  active=null;tool=name;submit.disabled=false;status.textContent='';status.className='';result.hidden=true;
@@ -208,9 +255,11 @@ function select(name,focus){
  if(focus)target.focus();
 }
 for(const button of tabs)button.addEventListener('click',()=>select(button.dataset.type,true));
+// The other way round: the choice out of #dns/example.com
 function restoreToolSlug(){const raw=location.hash.replace(/^#/,'');if(!raw)return;const slash=raw.indexOf('/'),name=decodeURIComponent(slash<0?raw:raw.slice(0,slash));if(!tabs.some(b=>b.dataset.type===name))return;select(name,false);if(slash>=0){target.value=decodeURIComponent(raw.slice(slash+1));tidyTarget();}}
 restoreToolSlug();
 
+// The records of one type, with the result of the SPF check under an SPF record
 function dnsRecordList(records){
  const list=element('div',undefined,'dns-records');
  for(const record of records){
@@ -232,6 +281,7 @@ function dnsRecordList(records){
  }
  return list;
 }
+// A table with a coloured Pass / Warning / Fail; a cell with a list becomes a list of DNS records
 function resultTable(columns,rows){
  const table=element('table'),wrap=element('div',undefined,'table-wrap');
  wrap.tabIndex=0;wrap.setAttribute('aria-label',t("Meetresultaten"));
@@ -270,9 +320,11 @@ function groupTabs(name,groups,draw,start,chosen){
  show(Math.min(start,groups.length-1));
  return [bar,panel];
 }
+// Dates and times in UTC: the same for everybody who opens a shared report
 const day=t=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',day:'numeric',month:'short',year:'numeric'}).format(t*1000);
 const clock=t=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',hour:'2-digit',minute:'2-digit'}).format(t*1000)+' UTC';
 const badge=state=>{const b=element('span',{pass:'✓',warn:'!',fail:'✕'}[state]||'–','badge '+state);b.setAttribute('aria-hidden','true');return b;};
+// A list of names and values: [name, value, {wide, code, sub}]
 function facts(cls,list){
  const dl=element('dl',undefined,cls);
  list.forEach(([label,value,opt={}])=>{
@@ -283,6 +335,7 @@ function facts(cls,list){
  });
  return dl;
 }
+// Copy and download buttons of one certificate
 function pemButtons(cert){
  const box=element('div',undefined,'acts'),copy=element('button',t("Kopieer")),save=element('button','Download');
  copy.type=save.type='button';copy.setAttribute('aria-label',t("Kopieer certificaat ")+cert.name);save.setAttribute('aria-label',t("Download certificaat ")+cert.name);
@@ -290,6 +343,7 @@ function pemButtons(cert){
  save.addEventListener('click',()=>{const a=element('a');a.href=URL.createObjectURL(new Blob([cert.pem],{type:'application/x-pem-file'}));a.download=cert.name.replace(/^\*/,'wildcard').replace(/[^a-z0-9.-]+/gi,'-')+'.pem';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);});
  box.append(copy,save);return box;
 }
+// The report of one certificate: validity, checks, names, security, chain and TLS versions
 function certificateReport(data,c){
  const box=element('div',undefined,'surface report'),top=element('div',undefined,'report-top'),verdict=element('p',data.target+t(":443 · certificaat is "),'verdict');
  verdict.append(element('span',c.trusted?t("vertrouwd"):t("niet vertrouwd"),c.trusted?'pass':'fail'));
@@ -330,6 +384,7 @@ function certificateReport(data,c){
  }
  return box;
 }
+// SSL/TLS: one report, or a tab for each address that has a certificate of its own
 function tlsReport(data){
  const out=(Array.isArray(data.failed)?data.failed:[]).map(f=>element('p',f.ip+': '+f.error,'unreached'));
  if(data.certs.length===1)out.push(certificateReport(data,data.certs[0]));
@@ -339,9 +394,12 @@ function tlsReport(data){
 const size=b=>b>=1e6?(b/1e6).toLocaleString(locale,{maximumFractionDigits:1})+' MB':b>=1000?Math.round(b/1000).toLocaleString(locale)+' kB':b+' B';
 const time=ms=>ms===null||ms===undefined?'—':ms>=1000?(ms/1000).toLocaleString(locale,{maximumFractionDigits:2})+' s':ms+' ms';
 const host=url=>{try{return new URL(url).hostname;}catch{return url;}};
+// A request that is the website's fault: not what this tool skipped or the page itself stopped
 const failed=r=>r.status>=400||(!r.status&&r.error&&r.error!=='niet opgehaald'&&!r.error.startsWith('afgebroken'));
+// The parts of a request in the waterfall: [field, name, colour]
 const phases=[['blocked','Wachtrij','#8c9aae'],['connect','DNS en verbinden','#2877af'],['ssl','TLS','#8558b5'],['wait',t("Wachten op antwoord"),'#c98a12'],['receive','Download','#078371']];
 const ns='http://www.w3.org/2000/svg';
+// A grade (A to F) in its colour
 function gradeBadge(grade){return element('span',grade,'grade '+(grade<'C'?'good':grade<'E'?'fair':'poor'));}
 // One table: how the size or the number of requests is divided over the types or the domains
 function shares(title,groups,total,show){
@@ -355,6 +413,7 @@ function shares(title,groups,total,show){
  });
  return box;
 }
+// One request in the waterfall of a page test; its details are made when it is opened
 function requestRow(r,max,load){
  const row=element('details',undefined,'req'),head=element('summary'),name=element('span',undefined,'req-name');
  const path=(()=>{try{const u=new URL(r.url);return (u.pathname.split('/').filter(Boolean).pop()||u.hostname)+(u.pathname==='/'?'':u.search);}catch{return r.url;}})();
@@ -374,6 +433,7 @@ function requestRow(r,max,load){
  });
  return row;
 }
+// The waterfall with sorting and a filter; the first 25 requests until all are asked for
 function fileRequests(list,load){
  const box=element('div',undefined,'files'),tools=element('div',undefined,'file-tools'),order=element('select'),filter=element('input'),rows=element('div'),more=element('button','','more');
  const max=Math.max(1,load||0,...list.map(r=>r.start+(r.total||0)));let all=false;
@@ -394,6 +454,7 @@ function fileRequests(list,load){
  order.addEventListener('change',draw);filter.addEventListener('input',draw);more.addEventListener('click',()=>{all=true;draw();});
  box.append(tools,legend,axis,rows,more);draw();return box;
 }
+// The report of a page test: picture, numbers, advice, division and waterfall
 function pageReport(data){
  const box=element('div',undefined,'surface report'),top=element('div',undefined,'report-top'),verdict=element('p',undefined,'verdict');
  verdict.append(data.load===null?'De pagina was niet op tijd klaar':'Geladen in '+time(data.load));
@@ -422,6 +483,7 @@ function pageReport(data){
  box.append(advice,element('h3','Verdeling'),split,element('h3','Requests'),fileRequests(data.requests,data.load));
  return box;
 }
+// The button that makes the link to this report and copies it
 function shareControls(data){
  const row=element('div',undefined,'share-row');
  const button=element('button',data.shared?t("Kopieer deellink"):t("Deel rapport"));button.type='button';
@@ -444,6 +506,7 @@ function shareControls(data){
  });
  row.append(button,link,note);return row;
 }
+// Draws a result: data has requests (page test), certs (SSL/TLS), groups (DNS) or rows (the others)
 function render(data){
  const outer=element('div',undefined,'result-head'),title=element('h2',data.title);title.id='report-title';
  outer.append(title,element('span',data.target,'target'));result.replaceChildren(outer);
@@ -473,6 +536,7 @@ function render(data){
  if(data.note)result.append(element('p',data.note,'hint'));
  result.hidden=false;
 }
+// The form: one measurement at a time; a new one cancels the one that is still running
 byId('check').addEventListener('submit',async e=>{
  e.preventDefault();tidyTarget();updateToolSlug();
  if(active)active.abort();
@@ -490,6 +554,7 @@ byId('check').addEventListener('submit',async e=>{
   status.className='error';status.textContent=error instanceof SyntaxError?t("De meting gaf geen leesbaar antwoord."):error.message;
  }finally{if(active===task){active=null;submit.disabled=false;}}
 });
+// Opened at the address of a name or a shared report
 if(pageState.route){
  target.value=pageState.report?.target||pageState.route.host;
  select(pageState.route.tool,false);
